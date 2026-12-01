@@ -82,7 +82,7 @@ jobs:
     container: ${{ matrix.container || '' }}
     timeout-minutes: 120
     env:
-      NODE_OPTIONS: --max-old-space-size=8192
+      NODE_OPTIONS: --max-old-space-size=12288
       PERSONAL_VERSION: ${{ needs.plan.outputs.version }}
       CINDY_FORK_UPDATE_REPOSITORY: ${{ github.repository }}
       # Packaging ensures the pinned ripgrep itself; don't prefetch every harness.
