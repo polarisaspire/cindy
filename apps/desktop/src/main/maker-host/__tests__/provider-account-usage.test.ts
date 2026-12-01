@@ -19,6 +19,7 @@ import {
   parseDeepSeekAccountUsage,
   parseZhipuCodingPlanQuota,
   readProviderAccountUsage,
+  recordProviderAccountActivity,
   resetProviderAccountUsageForTest,
   resolveProviderAccountUsage,
   setAccountUsageFetch,
@@ -546,19 +547,32 @@ describe('readProviderAccountUsage', () => {
         })
       : jsonRes({ error: 'not found' }, 404));
     setAccountUsageFetch(fetch);
+    let now = Date.now();
+    setAccountUsageNow(() => now);
+    const request = { providerId: 'magpie-restarted', agent: 'pi' } as const;
+    const cacheOnly = { cacheOnly: true } as const;
 
     await expect(readMagpieProviderAccountUsage({ providerId: 'official-deepseek' })).resolves.toEqual({ status: 'unsupported' });
     await expect(readMagpieProviderAccountUsage({ providerId: 'plain' })).resolves.toEqual({ status: 'unsupported' });
     expect(fetch).not.toHaveBeenCalled();
     expect(readKey).not.toHaveBeenCalled();
 
+    // Cold and expired cache reads are unknown without adding transport to the
+    // pre-send or settings preview paths (model-groups.md §3, minimum unit case).
+    await expect(readMagpieProviderAccountUsage(request, cacheOnly)).resolves.toEqual({ status: 'unsupported' });
+    expect(fetch).not.toHaveBeenCalled();
+
+    readKey.mockClear();
     const panel = await readMagpieProviderAccountUsage({ providerId: 'magpie-restarted' });
     expect(panel).toMatchObject({ status: 'ready', integration: 'magpie', agent: 'pi' });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenLastCalledWith('https://gateway.test/v1/magpie/quotas', expect.anything());
     // Must not even read the API key for the unconfirmed claude-code route on the same provider.
     expect(readKey.mock.calls.every(([id, agent]) => id === 'magpie-restarted' && agent === 'pi')).toBe(true);
+    await expect(readMagpieProviderAccountUsage(request, cacheOnly)).resolves.toEqual(panel);
     await expect(readProviderAccountUsage({ providerId: 'magpie-restarted', agent: 'pi' })).resolves.toEqual(panel);
+    now += 5 * 60_000;
+    await expect(readMagpieProviderAccountUsage(request, cacheOnly)).resolves.toEqual({ status: 'unsupported' });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -856,7 +870,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(1);
-    nowMs += 6 * 60_000; // TTL 过期，触发第二次拉取 → 429 + Retry-After。
+    nowMs += 31 * 60_000; // 空闲 TTL 过期，触发第二次拉取 → 429 + Retry-After。
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(2);
     // 429 失败后重置时间未到：不再发请求，回 stale 快照。
@@ -865,15 +879,31 @@ describe('readProviderAccountUsage', () => {
     expect(third).toMatchObject({ status: 'ready', stale: true, error: 'rate-limited' });
   });
 
-  it('serves the cached snapshot inside the TTL and refetches after expiry', async () => {
+  it('serves the cached snapshot for 30m while idle and shortens to 2m after turn activity', async () => {
     const fetchMock = vi.fn(async () => jsonRes(DEEPSEEK_BALANCE));
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     await readProviderAccountUsage({ providerId: 'deepseek' });
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Idle reads stay cached past 2m until 30m.
     nowMs += 6 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    nowMs += 24 * 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Real turn activity switches to the 2m active cadence.
+    recordProviderAccountActivity('deepseek');
+    nowMs += 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // Without further turns, returns to the 30m idle cadence.
+    nowMs += 6 * 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('maps upstream failures to error codes and keeps stale snapshots', async () => {
@@ -886,7 +916,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     const first = await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(first.status).toBe('ready');
-    nowMs += 6 * 60_000;
+    nowMs += 31 * 60_000;
     const second = await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(second).toMatchObject({ status: 'ready', stale: true, error: 'auth' });
     expect((second as { snapshot: { balances: unknown[] } }).snapshot.balances).toHaveLength(1);
@@ -1025,7 +1055,7 @@ describe('Kimi Code subscription quota', () => {
   it('keeps missing, zero-use and fully-used windows distinct, without inventing totals or dates', async () => {
     fetcher.mockResolvedValueOnce(jsonRes({ usages: { limit_5h: null, limit_7d: { used_ratio: 0 }, limit_month_code: { used_ratio: 1.2, reset_time: 'bad' } } }));
     expect(await read()).toMatchObject({ snapshot: { windows: [{ id: 'limit_7d', usedPercent: 0, resetsAt: null }, { id: 'limit_month_code', usedPercent: 100, resetsAt: null }] } });
-    nowMs += 300_001;
+    nowMs += 30 * 60_000 + 1;
     fetcher.mockResolvedValueOnce(jsonRes({ usages: {} }));
     expect(await read()).toMatchObject({ snapshot: { windows: [] } });
   });
@@ -1037,7 +1067,7 @@ describe('Kimi Code subscription quota', () => {
 
   it.each([401, 403])('revokes a cached quota on HTTP %s', async status => {
     await read();
-    nowMs += 300_001;
+    nowMs += 30 * 60_000 + 1;
     fetcher.mockResolvedValueOnce(jsonRes({}, status));
     expect(await read()).toMatchObject({ status: 'unavailable', error: 'auth' });
     expect(await read()).toMatchObject({ status: 'unavailable', error: 'auth' });
@@ -1046,7 +1076,7 @@ describe('Kimi Code subscription quota', () => {
 
   it.each([500, 503])('marks last known data stale on HTTP %s, instead of zero remaining', async status => {
     await read();
-    nowMs += 300_001;
+    nowMs += 30 * 60_000 + 1;
     fetcher.mockResolvedValueOnce(jsonRes({}, status));
     expect(await read()).toMatchObject({ status: 'ready', stale: true, error: 'server', snapshot: { windows: [{ usedPercent: 23 }] } });
   });

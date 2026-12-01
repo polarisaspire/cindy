@@ -14,7 +14,7 @@ export interface MagpieQuotaSnapshot {
 
 /** Probe only saved user API connections, using their own address and credential. */
 export function canReadMagpieUsage(provider: Provider | ProviderView | undefined): boolean {
-  return provider?.source === 'user' && provider.auth.method === 'apiKey';
+  return provider?.source === 'user' && provider.auth?.method === 'apiKey';
 }
 
 export function hasMagpieModels(provider: Provider | undefined, agent?: AgentKind): boolean {
