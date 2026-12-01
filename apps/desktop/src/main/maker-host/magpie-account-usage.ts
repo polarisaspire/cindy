@@ -13,6 +13,7 @@ interface Context {
   error(error: unknown): { code: ProviderAccountUsageError; retryAt?: number };
   /** When true, only query routes already confirmed as Magpie (no blind probing of plain custom APIs). */
   knownOnly?: boolean;
+  cacheOnly?: boolean;
   /** Additional persisted confirmation for a specific `(agent, endpoint)` route. */
   isKnown?(agent: AgentKind, endpoint: string): boolean;
   /** Called after a live response confirms `(agent, endpoint)` serves Magpie quota. */
@@ -48,6 +49,10 @@ export async function readMagpieAccountUsage(request: ProviderAccountUsageReques
     const identity = createHash('sha256').update(JSON.stringify([ctx.owner, ctx.provider, agent, credential])).digest('hex');
     const now = ctx.now();
     const old = cache.get(identity);
+    if (ctx.cacheOnly) {
+      if (old && now < old.expiresAt && old.result.status === 'ready' && !old.result.stale) return old.result;
+      continue;
+    }
     if (old && (now < old.retryAt || now - old.attemptedAt < 15_000 || (!request.forceRefresh && now < old.expiresAt))) {
       if (old.result.status === 'unsupported') continue;
       return old.result;
@@ -87,5 +92,5 @@ export async function readMagpieAccountUsage(request: ProviderAccountUsageReques
     if (result.status === 'unsupported') continue;
     return result;
   }
-  return anyKnown ? { status: 'unavailable', integration: 'magpie', error: 'no-credentials' } : { status: 'unsupported' };
+  return anyKnown && !ctx.cacheOnly ? { status: 'unavailable', integration: 'magpie', error: 'no-credentials' } : { status: 'unsupported' };
 }

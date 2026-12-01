@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   createProjectAliasMirror,
+  type CachedProjectAliases,
   type HostProjectAliasesSnapshot,
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
@@ -10,16 +11,18 @@ import {
 } from '@cindy/maker-shared/project-order-sync';
 
 const mirror = createProjectAliasMirror();
-let account: { ownerId: string | null; generation: number } = { ownerId: null, generation: -1 };
+let account: { ownerId: string | null; generation: number; routeGeneration: number } = { ownerId: null, generation: -1, routeGeneration: 0 };
 const ownerStamps = new Map<string, SyncedProjectOrderOwnerStamp>();
+const removedDevices = new Set<string>();
 const knownDevices = new Set<string>();
 const deviceGenerations = new Map<string, number>();
 
-/** Account changes invalidate both the visible map and every outstanding read. */
-export function setRemoteProjectAliasesAccount(ownerId: string | null, generation: number): void {
-  if (account.ownerId === ownerId && account.generation === generation) return;
-  account = { ownerId, generation };
+/** Account and relay changes invalidate both the visible map and every outstanding read. */
+export function setRemoteProjectAliasesAccount(ownerId: string | null, generation: number, routeGeneration = 0): void {
+  if (account.ownerId === ownerId && account.generation === generation && account.routeGeneration === routeGeneration) return;
+  account = { ownerId, generation, routeGeneration };
   ownerStamps.clear();
+  removedDevices.clear();
   knownDevices.clear();
   deviceGenerations.clear();
   mirror.clear();
@@ -96,9 +99,18 @@ export function suspendRemoteProjectAliasesForReleasedTopics(deviceId: string, t
 
 export function removeRemoteProjectAliases(deviceId: string): void {
   ownerStamps.delete(deviceId);
+  removedDevices.add(deviceId);
   knownDevices.delete(deviceId);
   deviceGenerations.set(deviceId, (deviceGenerations.get(deviceId) ?? 0) + 1);
   mirror.remove(deviceId);
+}
+
+export function hydrateRemoteProjectAliases(ownerId: string, deviceId: string, cached: CachedProjectAliases): void {
+  if (account.ownerId === ownerId && !removedDevices.has(deviceId)) mirror.hydrate(deviceId, cached);
+}
+
+export function projectAliasesForCache(ownerId: string, deviceId: string) {
+  return account.ownerId === ownerId ? mirror.getSnapshot().get(deviceId) : undefined;
 }
 
 export const remoteProjectAliasesSnapshot = mirror.getSnapshot;
