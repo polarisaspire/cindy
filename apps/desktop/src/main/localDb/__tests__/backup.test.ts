@@ -88,7 +88,8 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('keepNewest 默认 true：最新一份即使单份超预算也保留', () => {
-    const only = makeBackup('2026-07-06T00-00-00-000Z', 13 * GB);
+    // 同样避免 Windows ftruncate 分配 13GB 实体空间触发 CI ENOSPC；2GB 已超过 1GB 预算。
+    const only = makeBackup('2026-07-06T00-00-00-000Z', 2 * GB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 3,
       maxTotalBytes: 1 * GB,
@@ -98,8 +99,9 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('keepNewest=false（备份前腾预算）：预算为 0 时可清空全部旧备份', () => {
-    makeBackup('2026-07-01T00-00-00-000Z', 13 * GB);
-    makeBackup('2026-07-06T00-00-00-000Z', 13 * GB);
+    // Windows 上 ftruncate 不会打洞，2×13GB 会写满 CI 磁盘 (ENOSPC)；2×2GB 同样覆盖非空大备份清空逻辑。
+    makeBackup('2026-07-01T00-00-00-000Z', 2 * GB);
+    makeBackup('2026-07-06T00-00-00-000Z', 2 * GB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 0,
       maxTotalBytes: 0,
