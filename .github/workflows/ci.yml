@@ -384,21 +384,29 @@ jobs:
         # Native canvas badge tests need a real bold sans-serif font. The runner
         # image only promises emoji fonts; keep this prerequisite explicit.
         run: |
-          # Keep Ubuntu's package signature checks and use official mirrors that
-          # respond when mirrors.kernel.org stalls during TLS negotiation.
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            printf '%s\n' \
-              'https://security.ubuntu.com/ubuntu/' \
-              'https://archive.ubuntu.com/ubuntu/' |
-              sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          missing_packages=()
+          command -v bsdtar >/dev/null 2>&1 || missing_packages+=(libarchive-tools)
+          command -v ar >/dev/null 2>&1 || missing_packages+=(binutils)
+          if ! command -v desktop-file-validate >/dev/null 2>&1 || ! command -v update-desktop-database >/dev/null 2>&1; then
+            missing_packages+=(desktop-file-utils)
           fi
-          apt_options=(
-            -o Acquire::Retries=2
-            -o Acquire::http::Timeout=20
-            -o Acquire::https::Timeout=20
-          )
-          sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install --yes libarchive-tools binutils desktop-file-utils xdg-utils fontconfig fonts-dejavu-core
+          command -v xdg-mime >/dev/null 2>&1 || missing_packages+=(xdg-utils)
+          command -v fc-match >/dev/null 2>&1 || missing_packages+=(fontconfig)
+          dpkg -s fonts-dejavu-core >/dev/null 2>&1 || missing_packages+=(fonts-dejavu-core)
+          if [ "${#missing_packages[@]}" -gt 0 ]; then
+            # Preserve the runner image's prioritized /etc/apt/apt-mirrors.txt
+            # (Azure regional mirror first, with official Ubuntu mirrors as
+            # fallback) and keep Ubuntu's archive signature checks intact.
+            # Bound retries and timeouts so a stalled mirror fails over quickly.
+            apt_options=(
+              -o Acquire::ForceIPv4=true
+              -o Acquire::Retries=1
+              -o Acquire::http::Timeout=15
+              -o Acquire::https::Timeout=15
+            )
+            sudo apt-get "${apt_options[@]}" update
+            sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends "${missing_packages[@]}"
+          fi
           fc-match 'sans-serif:style=Bold'
 
       - name: Run Desktop unit test shard
@@ -556,6 +564,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Run Host regressions
         run: pnpm --filter @cindy/host test
+      - name: Run Host companion integration
+        run: pnpm --filter @cindy/host test:companion-integration
       # Most acceptance scripts in apps/host/scripts need native engines or a browser and
       # are not run here. Load each one's imports without running it, so a shared desktop
       # module that starts importing Electron fails here rather than on the next manual run.
