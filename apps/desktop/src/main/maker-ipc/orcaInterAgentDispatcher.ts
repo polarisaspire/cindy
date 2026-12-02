@@ -198,6 +198,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
   directWorkerRecovery?: {
     getInputAbortSignal(sessionId: string): AbortSignal;
+    /** Tags host-only routing metadata (e.g. smart-routing auto-switch mode) on a direct Worker's createOpts. */
+    tagDirectWorkerCreateOpts?(sessionId: string, createOpts: AgentInputCreateOpts): Promise<void>;
     rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void;
   };
   getSessionRowSnapshot: (sessionId: string) => Promise<OrcaInterAgentSessionRowSnapshot | null>;
@@ -477,10 +479,18 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       await params.onAccepted?.();
       if (recovery && runtime && generation !== undefined && signal && !signal.aborted) {
         const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta);
+        const [agentMessageText, origin, autoReviewUserText] = await Promise.all([
+          buildAgentMessageText(),
+          resolveOrigin(),
+          resolveAutoReviewUserText(),
+          recovery.tagDirectWorkerCreateOpts?.(params.targetSessionId, createOpts).catch(() => {}),
+        ]);
+        if (signal.aborted || deps.getLiveSession(params.targetSessionId) !== runtime
+          || runtime.getTurnGeneration?.() !== generation) return;
         const item = buildQueuedOrcaInterAgentMessage({
-          clientId, agentMessageText: await buildAgentMessageText(), persistedContent,
-          origin: await resolveOrigin(), createOpts, files: imageFiles,
-          autoReviewUserText: await resolveAutoReviewUserText(),
+          clientId, agentMessageText, persistedContent,
+          origin, createOpts, files: imageFiles,
+          autoReviewUserText,
         });
         revokeDirectReceipt = recovery.rememberDirectWorkerInput(runtime, generation, item, signal);
       }
