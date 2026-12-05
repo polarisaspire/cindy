@@ -11,7 +11,11 @@ export type TaskAssignmentCallback = (params: {
 export function registerTaskAssignmentTools(registry: XdtHelperToolRegistry,
   context: () => LiziMcpSessionContext, execute: TaskAssignmentCallback) {
   const run = async (args: Omit<Parameters<TaskAssignmentCallback>[0], 'callerSessionId'>) => {
-    const callerSessionId = context().sessionId;
+    const ctx = context();
+    if (!ctx.sessionId && ctx.hostCaller?.kind === 'plugin') {
+      return errorPayload('UNSUPPORTED_CAPABILITY', 'This tool requires a calling task context; plugins have none.');
+    }
+    const callerSessionId = ctx.sessionId;
     if (!callerSessionId) return errorPayload('NO_SESSION', '需要当前任务上下文。');
     const result = await execute({ ...args, callerSessionId });
     return result.ok ? okPayload(result) : errorPayload(String(result.errorCode), String(result.message));
