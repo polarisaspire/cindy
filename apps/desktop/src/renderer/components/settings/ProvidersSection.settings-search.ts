@@ -3,6 +3,18 @@ import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes
 
 /** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
+  connectionKeys: {
+    id: 'providers.connectionKeys',
+    tab: 'providers',
+    targetId: 'settings-panel-providers',
+    titleKey: 'settings.providers.custom.editAria',
+    descriptionKey: 'settings.providers.custom.keySync.help',
+    keywordKeys: [
+      'settings.providers.custom.fields.apiKey',
+      'settings.providers.custom.keySync.title',
+    ],
+    sectionKey: 'settings.tabs.providers',
+  },
   localImport: {
     id: 'providers.localImport',
     tab: 'providers',
@@ -94,12 +106,11 @@ export const providersSettings = defineSettings({
   modelEngines: {
     id: 'providers.modelEngines',
     tab: 'providers',
-    targetId: 'settings-panel-providers',
+    targetId: 'settings-model-engines',
+    fallbackTargetId: 'settings-panel-providers',
     titleKey: 'settings.providers.models.advanced.engines',
+    descriptionKey: 'settings.providers.models.advanced.enginesHint',
     sectionKey: 'settings.tabs.providers',
-    keywordKeys: [
-      'settings.providers.models.advanced.enginesHint',
-    ],
   },
   modelProtocol: {
     id: 'providers.modelProtocol',
@@ -121,13 +132,15 @@ export const providersSettings = defineSettings({
       'settings.providers.models.advanced.defaultEffortHint',
     ],
   },
-  modelContext: {
-    id: 'providers.modelContext',
+  modelContextLimit: {
+    id: 'providers.modelContextLimit',
     tab: 'providers',
-    targetId: 'settings-panel-providers',
+    targetId: 'settings-model-context-limit',
+    fallbackTargetId: 'settings-panel-providers',
     titleKey: 'settings.providers.models.advanced.contextLimit',
     sectionKey: 'settings.tabs.providers',
     keywordKeys: [
+      'settings.providers.models.advanced.contextWindow',
       'settings.providers.models.advanced.contextLimitHint',
       'settings.providers.models.advanced.contextLimitGptHint',
       'settings.providers.models.advanced.contextLimitLocalMillionHint',
@@ -201,7 +214,7 @@ export const providersSettings = defineSettings({
     sectionKey: 'settings.sections.providers',
     keywordKeys: ['settings.providers.remote.modelsTitle', 'settings.providers.menu.appearance',
       'settings.providers.menu.icon', 'settings.providers.menu.ownImage', 'settings.providers.wizard.nameLabel',
-      'settings.providers.order.hint'],
+      'settings.providers.order.hint', 'settings.providers.models.advanced.enginesHint'],
   },
   pluginProviders: {
     id: 'providers.pluginProviders',
@@ -248,6 +261,9 @@ export const providersSettings = defineSettings({
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',
       'settings.providers.wizard.officialModelPlugins',
+      'settings.providers.wizard.googleGeminiSubscription.subtitle',
+      'settings.providers.wizard.googleGeminiSubscription.signingInHint',
+      'settings.providers.wizard.googleGeminiSubscription.cliSetupHint',
       'settings.ghosts.detail.settingsTitle',
     ],
     sectionKey: 'settings.tabs.providers',

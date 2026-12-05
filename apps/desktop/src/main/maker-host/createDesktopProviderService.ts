@@ -29,6 +29,7 @@ import { subscriptionAccountState, isXaiSubscriptionProviderId, resetSubscriptio
 import { app, net } from 'electron';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 
 import { subscriptionProviderAccountKeys, hasConnectedSubscriptionPool, hasUnavailableSubscriptionPoolAccount, isSubscriptionPoolReadUnreachable, lastConfirmedSubscriptionModelsAt, refreshSubscriptionPool,
   refreshSubscriptionPoolCodexModels,
@@ -57,6 +58,7 @@ import {
   isModelDisabled,
   isProviderDisabled,
   storedCustomProviderId,
+  xaiAccountKey,
   type Catalog,
   type CatalogCapabilityEvidence,
   type CatalogIO,
@@ -191,6 +193,7 @@ function fetchText(url: string, timeoutMs: number): Promise<string> {
     try {
       const request = net.request(url);
       request.setHeader('Cache-Control', 'no-cache');
+      const decoder = new StringDecoder('utf8');
       let body = '';
       const timer = setTimeout(() => {
         request.abort();
@@ -210,11 +213,11 @@ function fetchText(url: string, timeoutMs: number): Promise<string> {
           return;
         }
         response.on('data', (chunk) => {
-          body += chunk.toString();
+          body += decoder.write(chunk);
         });
         response.on('end', () => {
           clearTimeout(timer);
-          settle(() => resolve(body));
+          settle(() => resolve(body + decoder.end()));
         });
       });
       request.on('error', (err) => {
@@ -1018,8 +1021,14 @@ export function getDesktopProviderService(options: { allowSideEffects?: boolean 
   singleton = createProviderService({
     getModelContextLimits: readModelContextLimits,
     projectProvider: provider => {
+      const xaiIdentity = provider.connected && (provider.id === 'xai' || provider.auth?.native === 'xai')
+        ? (provider.subscriptionAccount?.identity
+          ?? (provider.id === 'xai' ? (hasGrokOAuthLogin() ? grokAccountIdentity('xai') : undefined) : subscriptionAccountState(provider.id).identity))
+        : undefined;
+      const xaiKey = xaiIdentity ? xaiAccountKey(xaiIdentity) : undefined;
       const accountKeys = subscriptionProviderAccountKeys(provider.id)
-        ?? (provider.connected && provider.openAiAccount?.accountKey ? [provider.openAiAccount.accountKey] : undefined);
+        ?? (provider.connected && provider.openAiAccount?.accountKey ? [provider.openAiAccount.accountKey] : undefined)
+        ?? (xaiKey ? [xaiKey] : undefined);
       const projected = { ...projectSubscriptionFastPolicy(provider),
         ...(accountKeys ? { subscriptionAccountKeys: accountKeys } : {}) };
       // Only a provider whose own account belongs to another provider (and that has no accounts
