@@ -1,3 +1,5 @@
+import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
+import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import { useOrcaQuestionRows } from './orcaQuestionRows';
@@ -5,20 +7,18 @@ import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-pa
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
 import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
+import { useProjectArchiveAction } from './useProjectArchiveAction';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
-import { ConfettiBurst } from '@/components/ConfettiBurst';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
-import {
-  observeInboxClear,
-  subscribeInboxDispositions,
-  type InboxClearOrigin,
-  type InboxDisposition,
-} from './inboxClearCelebration';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
+import {
+  collectVisibleHomeSessionItems,
+  type SidebarSessionRemovalBridge,
+} from './sessionRemovalNavigation';
 import type { ViewInstance } from 'react-native';
 import { useTaskListNavigation } from './useTaskListNavigation';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -77,6 +77,7 @@ import { useSharedTasks } from '@/device-link/useSharedTasks';
 import { splitSharedHomeGroup, type SharedHomeRole } from '@/session/sharedHomeGroup';
 import {
   Archive,
+  ArchiveRestore,
   Check,
   ChevronDown,
   ChevronRight,
@@ -119,12 +120,14 @@ import {
 } from '@/components/MobilePrimitives';
 import { RemoteAccessGuide } from '@/components/RemoteAccessGuide';
 import { DrawerUsage } from '@/widgets/UsageDashboard';
+import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStore';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
+import { HomeConnectionAvatar } from '@/components/HomeConnectionAvatar';
+import { resolveHomeAvatarConnection } from './homeAvatarConnection';
 import { TEAMMATE_COLLECTION_ID } from '@/session/useTeammateRoster';
 import { AccountSwitcherSheet } from '@/session/AccountSwitcherSheet';
 import { HomeChromeFrost } from '@/session/HomeChromeFrost';
 import { HomeGlassMenuPanel, HomeMenuScrim } from '@/session/HomeGlassMenuPanel';
-import { FilterReminderDot } from '@/components/FilterReminderDot';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from './sessionPaneLayout';
@@ -154,7 +157,10 @@ import { HomeDisplayMenu } from '@/session/HomeDisplayMenu';
 import type { NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
 import {
   activeContentFilterCount,
+  activeNarrowFilterCount,
   DEFAULT_HOME_TASK_INFO_FIELDS,
+  isPluginHarnessKey,
+  sessionHarnessKey,
   type HomeContentFilters,
   type HomePinnedView,
   type HomePinnedSort,
@@ -183,6 +189,8 @@ import {
   prefetchPluginEngineIcons,
   retainActiveControlledPluginEngineReader,
   retainActivePluginEngineReader,
+  resolveCachedPluginEngine,
+  usePluginEngineCacheVersion,
   usePluginEnginesInvalidationSignature,
 } from './pluginEngines';
 import {
@@ -235,7 +243,7 @@ import {
   shouldReplaceListWithSearchResults,
 } from '@/session/conversationSearch';
 import { useConversationSearch } from '@/session/useConversationSearch';
-import { hydrateRemoteProjectAliases, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
+import { hydrateRemoteProjectAliases, remoteProjectAliasesSnapshot, useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import {
   buildMobileHomePresentation,
   excludeOrcaWorkerSessions,
@@ -305,6 +313,7 @@ import {
   saveHomeCollapsePreferences,
   saveHomeViewPreferences as persistHomeViewPreferences,
   type HomeCollapsePreferences,
+  type HomeTeammatesViewMode,
   type HomeViewPreferencePatch,
   type HomeViewPreferences,
 } from '@/session/homeViewPreferenceStore';
@@ -316,6 +325,7 @@ import {
 } from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import {
+  createHomeHydrateRerunTracker,
   diffHomeDeviceSyncScope,
   HomeDeviceSyncLimiter,
   readHomeSessionList,
@@ -327,6 +337,7 @@ import { serializeNewSessionDeviceOptions } from '@/session/newSession';
 import {
   buildRemoteSessionCardPreview,
   getRemoteSessionPreviewCollapse,
+  toRemoteSessionListItem,
   type RemoteAutomationSessionGroup,
   type RemoteSessionListItem,
   type RemoteSessionLiveActivity,
@@ -469,7 +480,6 @@ function estimateHomeProjectChildHeight(
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
 type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
 const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
-const EMPTY_INBOX_PENDING_KEYS: readonly string[] = [];
 
 type ProjectHeaderLayout = { height: number; key: string; y: number };
 
@@ -518,7 +528,7 @@ type HomeHydrateInFlightEntry = {
 type HydrateDeviceSessions = (
   device: DeviceView,
   expectedAccountGeneration?: number,
-  options?: { trailingIfInFlight?: boolean },
+  options?: { trailingIfInFlight?: boolean; mutationRerun?: boolean },
 ) => Promise<HydrateDeviceSessionsResult>;
 
 class HomeSyncScopeSupersededError extends Error {
@@ -539,6 +549,7 @@ export interface MobileHomeProps {
   onSelectSession?: (item: RemoteSessionListItem) => void;
   runNavigation?: (action: () => void) => void;
   newSessionActionRef?: MutableRefObject<(() => void) | null>;
+  sessionRemovalBridgeRef?: MutableRefObject<SidebarSessionRemovalBridge>;
 }
 const ActiveHomeSession = createContext<string | undefined>(undefined);
 /** Nested automation rows share their owning list's scroll invalidation. */
@@ -578,7 +589,7 @@ export function MobileHome(props: MobileHomeProps) {
   </AnimationVisibilityProvider>;
 }
 
-function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, onSelectSession, runNavigation, newSessionActionRef }: MobileHomeProps) {
+function HomeScreenContent({ active = true, width, newSessionInSystemBar = false, newSessionInHeader = false, currentSessionId, onSelectSession, runNavigation, newSessionActionRef, sessionRemovalBridgeRef }: MobileHomeProps) {
   const ownedSharedTasks = useSharedTasks();
   // The retained page and its visible sidebar must never release each other's subscriptions.
   const HOME_LIST_SUBSCRIPTION_OWNER = `device-list:${useId()}`;
@@ -657,6 +668,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const {
     connectionEpoch,
     connectionIssue,
+    getConnectionState,
     getPresenceAvailability,
     invoke,
     lastPresenceSnapshot,
@@ -711,6 +723,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // Reconnect rehydrate, presence recovery and Home refresh can all request the same device
   // at once. Share one authoritative list pull per device + scope generation.
   const homeHydrateInFlightByDeviceRef = useRef(new Map<string, HomeHydrateInFlightEntry>());
+  const homeHydrateRerunTrackerRef = useRef(createHomeHydrateRerunTracker());
   // Home 被其它页面盖住时继续持有 `sessions` 订阅、接收增量补丁；回到首页只重拉
   // 「可能漏了推送」的设备（判据见 homeListFreshness），不再每次整份重拉所有电脑。
   const homeListFreshnessRef = useRef(createHomeListFreshness());
@@ -753,6 +766,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 避免极端竞态下(AsyncStorage 比整轮 loadHome 还慢)用缓存复活已被 removeDevice 清掉的 shard。
   const lastSyncedAtRef = useRef<number | null>(null);
   const [devices, setDevices] = useState<DeviceView[]>([]);
+  const [directoryAuthoritative, setDirectoryAuthoritative] = useState(false);
   const [deviceIdentityCacheReady, setDeviceIdentityCacheReady] = useState(false);
   // 首页列表缓存(设备+会话快照)是否已尝试种入:首次 loadHome 等它先落地,保证「先画缓存、
   // fresh 回来再覆盖」的顺序确定性(规则 7),缓存为空时该状态同样置 true、行为与现状一致。
@@ -789,6 +803,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     // the normal read path revalidate; do not run ghost/mirror cleanup here.
     devicesRef.current = [];
     setDevices([]);
+    setDirectoryAuthoritative(false);
     lastSyncedAtRef.current = null;
     setLastSyncedAt(null);
     setRefreshing(true);
@@ -855,6 +870,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
     actionSheetSession,
     actionSheetContext,
+    allowMenuAiRename, allowMenuFork, aiRenameBusy, generateAiRename,
     archiveSession,
     closeRenameSession,
     confirmRenameSession,
@@ -870,6 +886,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     toggleSessionPinned,
   } = useSessionListActions({
     animateListChange,
+    forkNavigation: screenFocused && active ? {
+      scope: JSON.stringify([selectedDeviceId, currentSessionId]),
+      open: child => openSession(toRemoteSessionListItem(child), true),
+    } : undefined,
     hasActiveAutomation: (session) =>
       scheduleIndexRef.current.get(session.id)?.hasActiveFollowUp === true
       || orcaLeadFollowingKeysRef.current.has(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId))
@@ -879,6 +899,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     userId: homeCacheUserId,
     isDeviceOffline: (deviceId) =>
       getPresenceAvailability(deviceId) === false || unresponsiveDevicesRef.current.has(deviceId),
+    prepareSessionRemovalAdvance: (session, options) =>
+      sessionRemovalBridgeRef?.current.prepareAdvance?.({
+        sessionId: session.id,
+        deviceId: session.source === 'plugin-page'
+          ? (session.deviceLinkDeviceId ?? session.canonicalDeviceId)
+          : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
+        source: session.source,
+      }, options) ?? null,
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -899,10 +927,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   taskListModeRef.current = taskListMode;
   const [taskFilters, setTaskFilters] = useRetainedHomeState<Partial<HomeModeDisplayPreferences>>(viewSession, 'taskFilters', {});
   const [inboxFilters, setInboxFilters] = useRetainedHomeState<Partial<HomeModeDisplayPreferences>>(viewSession, 'inboxFilters', {});
-  const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations = false,
+  const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations = false, hideTaskCreated = false,
     viewMode = 'list', taskInfoFields = DEFAULT_HOME_TASK_INFO_FIELDS } =
     { ...DEFAULT_HOME_FILTERS, ...(taskListMode === 'inbox' ? inboxFilters : taskFilters) };
-  const { showCollapsedTeammateAvatars, setShowCollapsedTeammateAvatars } = useHomeMode(taskListMode);
+  const { teammatesViewMode, setTeammatesViewMode, showCollapsedTeammateAvatars, setShowCollapsedTeammateAvatars } = useHomeMode(taskListMode);
   const [hostProjectOrders, setHostProjectOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() => new Map());
   const reloadHostProjectOrderRef = useRef<(() => Promise<void>) | null>(null);
   const projectOrderFetchFenceRef = useRef(createProjectOrderFetchFence());
@@ -934,7 +962,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    archiveAction?: 'archive' | 'unarchive';
+    onArchiveProject?: () => void;
   } | null>(null);
+  const projectArchiveAction = useProjectArchiveAction();
   const pendingProjectOptionActionRef = useRef<(() => void) | null>(null);
   const [deviceOptionsTarget, setDeviceOptionsTarget] = useState<{
     deviceId: string;
@@ -1002,6 +1033,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     homeSyncGenerationByDeviceRef.current.clear();
     offlineReplayReadyDevicesRef.current.clear();
     homeHydrateInFlightByDeviceRef.current.clear();
+    homeHydrateRerunTrackerRef.current.cancelAll();
     homeListFreshnessRef.current.clear();
     homeBlurredAtRef.current = null;
     homeFullReloadOnFocusRef.current = null;
@@ -1022,6 +1054,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pinnedDragRef.current = null;
 
     setDevices([]);
+    setDirectoryAuthoritative(false);
     setHomeListCacheHydrated(false);
     setDisplayOrderSeed(null);
     setRefreshing(false);
@@ -1077,6 +1110,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
 
     for (const deviceId of diff.release) {
       advanceHomeSyncGeneration(deviceId);
+      homeHydrateRerunTrackerRef.current.cancel(deviceId);
       homeListFreshnessRef.current.invalidate(deviceId);
       releaseHomeListOwner(deviceId);
     }
@@ -1239,14 +1273,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       },
       preflightWorktree: async (targetDeviceId, sessionId) => {
         try {
-          const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown } | null | undefined>(
+          const preview = await invoke<{ hasWorktree?: unknown; dirty?: unknown; state?: unknown } | null | undefined>(
             targetDeviceId,
             'worktree:removal-preview',
             [sessionId],
           );
           if (!preview || typeof preview !== 'object') return 'unknown';
-          if (preview.hasWorktree !== true || preview.dirty !== true) return 'clean';
-          return 'dirty';
+          if (preview.hasWorktree === false) return 'clean';
+          if (preview.hasWorktree !== true || typeof preview.dirty !== 'boolean') return 'unknown';
+          if (preview.state === 'timed-out' || preview.state === 'check-failed') return 'unknown';
+          if (preview.state === 'clean') return preview.dirty === false ? 'clean' : 'unknown';
+          if (preview.state === 'dirty' || preview.state === 'git-operation') return 'dirty';
+          if (preview.state !== undefined) return 'unknown';
+          return preview.dirty ? 'dirty' : 'clean';
         } catch (err) {
           if (isWorktreeChannelNotAllowedError(err)) return 'unknown';
           return isOfflineInboxTransientError(err) ? 'transient' : 'unknown';
@@ -1354,6 +1393,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     updateDeviceConnectionState(device.deviceId, 'syncing');
     const freshnessToken = homeListFreshnessRef.current.capture(device.deviceId);
     try {
+      const cacheScopeAtStart = getColdStartScope();
       const assertCurrentScope = () => {
         if (
           homeAccountGenerationRef.current !== expectedAccountGeneration
@@ -1432,6 +1472,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         };
       }
       const nextSessions = Array.isArray(list) ? list : [];
+      if (requestedListFilter !== 'archived' && cacheScopeAtStart === getColdStartScope()) {
+        putColdStartValue('directories', device.deviceId, buildRecentWorkspaceOptions(nextSessions, device.deviceId, 6, remoteProjectAliasesSnapshot()));
+      }
       remoteSessionStore.batch(() => {
         remoteSessionStore.setDeviceSessions(
           device.deviceId,
@@ -1511,7 +1554,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const hydrateDeviceSessions = useCallback((
     device: DeviceView,
     expectedAccountGeneration = accountGeneration,
-    options: { trailingIfInFlight?: boolean } = {},
+    options: { trailingIfInFlight?: boolean; mutationRerun?: boolean } = {},
   ): Promise<HydrateDeviceSessionsResult> => {
     const expectedHomeSyncGeneration = homeSyncGenerationByDeviceRef.current.get(device.deviceId);
     if (
@@ -1521,6 +1564,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       || !isCurrentHomeSyncTarget(device.deviceId, expectedHomeSyncGeneration)
     ) {
       return Promise.resolve({ failure: null, offline: false, superseded: true });
+    }
+
+    if (!options.mutationRerun) {
+      homeHydrateRerunTrackerRef.current.onExternalStart(device.deviceId);
     }
 
     const existing = homeHydrateInFlightByDeviceRef.current.get(device.deviceId);
@@ -1555,12 +1602,39 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (
         !needsRerun
         && !entry.rerunRequested
-      ) return;
+      ) {
+        homeHydrateRerunTrackerRef.current.onSettled(device.deviceId);
+        return;
+      }
       if (
         homeAccountGenerationRef.current !== entry.accountGeneration
         || !isCurrentHomeSyncTarget(device.deviceId, entry.homeSyncGeneration)
-      ) return;
-      void hydrateDeviceSessionsRef.current(entry.device, entry.accountGeneration);
+      ) {
+        homeHydrateRerunTrackerRef.current.cancel(device.deviceId);
+        return;
+      }
+      if (entry.rerunRequested) {
+        void hydrateDeviceSessionsRef.current(entry.device, entry.accountGeneration);
+        return;
+      }
+      // A live streaming push bumped the mutation epoch mid-read. Back off and cap
+      // consecutive mutation reruns so frequent token/patch pushes cannot livelock Home.
+      const scheduled = homeHydrateRerunTrackerRef.current.scheduleMutationRerun(
+        device.deviceId,
+        () => {
+          if (
+            homeAccountGenerationRef.current !== entry.accountGeneration
+            || !isCurrentHomeSyncTarget(device.deviceId, entry.homeSyncGeneration)
+          ) return;
+          void hydrateDeviceSessionsRef.current(entry.device, entry.accountGeneration, {
+            mutationRerun: true,
+          });
+        },
+      );
+      if (!scheduled) {
+        homeListFreshnessRef.current.invalidate(device.deviceId);
+        updateDeviceConnectionState(device.deviceId, 'idle');
+      }
     };
     void promise.then(
       (result) => settle(result.needsRerun === true),
@@ -1641,6 +1715,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (!screenFocusedRef.current) return;
       const now = Date.now();
       const staleDirectory = res.stale === true;
+      const directoryComplete = !staleDirectory && res.partial !== true;
       let budgetToken = 0;
       if (res.displayBudget) {
         budgetToken = armDirectoryBudget(directoryRequestedAt, res.displayBudget.remainingMs, res.stale !== true);
@@ -1654,6 +1729,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         // expiry timer will trigger a live re-read.
         devicesRef.current = [];
         setDevices([]);
+        setDirectoryAuthoritative(false);
         setRefreshing(true);
         return;
       }
@@ -1675,6 +1751,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 补当前显示范围。scope effect 看到的 owner 已在上面领取，不会重复派发。
       devicesRef.current = serverDevices;
       setDevices(serverDevices);
+      setDirectoryAuthoritative(directoryComplete && res.accountDirectory === true);
       setDeviceConnectionStates((current) => pruneHomeDeviceConnectionStates(
         current,
         new Set(availableRows.map((item) => item.device.deviceId)),
@@ -1698,7 +1775,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       // 整表对账:REST 全量清单对“设备是否仍绑定”是权威。冷启动从缓存种入、
       // 随后被解绑(完全不在清单里)的设备不会出现在状态分类里,按差集硬清 shard;
       // 这与短暂 offline 不同,否则幽灵项会被快照回写无限续存。
-      if (!staleDirectory) {
+      if (directoryComplete) {
         const knownDeviceIds = new Set(deviceRows.map((item) => item.device.deviceId));
         const ghostDeviceIds = new Set<string>();
         for (const session of remoteSessionStore.getSessions()) {
@@ -1753,6 +1830,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       } else {
         devicesRef.current = [];
         setDevices([]);
+        setDirectoryAuthoritative(false);
       }
       if (selectedDeviceIdRef.current === selectedDeviceIdAtSyncStart) {
         setError(failures.length > 0 ? failures : null);
@@ -1928,8 +2006,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       if (!preferences || restoredView) return;
       if (cancelled || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
       // A late read still restores the other mode and any display preference the user hasn't changed.
-      const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations } = preferences;
-      setTaskFilters(current => ({ projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations,
+      const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations, hideTaskCreated } = preferences;
+      setTaskFilters(current => ({ projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations, hideTaskCreated,
         viewMode: preferences.viewMode, taskInfoFields: preferences.taskInfoFields, ...current }));
       setInboxFilters(current => ({ ...preferences.inboxFilters, ...current }));
       if (viewPrefsTouchedRef.current) return;
@@ -1980,11 +2058,13 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     };
   }, []);
 
-  // 卸载时取消所有延后中的 schedule-index hydration 定时器,避免回调在卸载后 setScheduleIndex。
+  // 卸载时取消所有延后中的 schedule-index hydration 与 mutation-rerun 定时器,避免回调在卸载后更新状态。
   useEffect(() => {
     const registry = scheduleIndexDeferRegistryRef.current;
+    const rerunTracker = homeHydrateRerunTrackerRef.current;
     return () => {
       registry.cancelAll();
+      rerunTracker.cancelAll();
     };
   }, []);
 
@@ -2138,6 +2218,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     }, [refillStaleHomeDevices, refreshHomeScheduleIndexes, startSilentHomeSync]),
   );
 
+  // Close the focus ref synchronously on navigation blur (before React re-renders
+  // useIsFocused) so in-flight sync commits and schedule pushes stop immediately.
+  useFocusEffect(
+    useCallback(() => () => {
+      screenFocusedRef.current = false;
+    }, []),
+  );
+
   // A late roster denial clears only the account device projection; provider/group
   // catalogs and healthy direct links are separate authorities. The sync effect
   // below deliberately does not depend on rosterVersion: a retry from the denial
@@ -2147,6 +2235,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (rosterVersion === 0) return;
     devicesRef.current = [];
     setDevices([]);
+    setDirectoryAuthoritative(false);
     setDeviceConnectionStates({});
   }, [rosterVersion]);
 
@@ -2166,7 +2255,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // 当前设备,首页归并进哪张卡、详情页就能看到同样这批会话(消除「卡片 N 条、点进去 N-1 条」)。
   useEffect(() => {
     remoteSessionStore.setDeviceIdentity(devices.map((device) => ({ deviceId: device.deviceId, name: device.name })));
-  }, [devices]);
+    remoteSessionStore.setDeviceDirectory(
+      devices.map((device) => ({
+        deviceId: device.deviceId,
+        name: device.name,
+        online: device.online,
+        isSelf: device.isSelf,
+      })),
+      directoryAuthoritative,
+    );
+  }, [devices, directoryAuthoritative]);
 
   useEffect(() => {
     if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;
@@ -2827,6 +2925,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   ), [teammatesSectionContext.shared?.roster.items, cloudTeammates.actors, cloudTeammates.deviceNames, cloudTeammateIds, i18nInstance.language, cindyTeammateIds]);
   const contentFilters = useMemo<HomeContentFilters>(() => ({
     hideAutomations,
+    hideTaskCreated,
     lastActivity: lastActivityFilter,
     projects: projectFilter,
     plugins: pluginFilter,
@@ -2837,7 +2936,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       return id ? taskTeammateKey(id, session.deviceLinkDeviceId ?? '', cloudTeammateIds, cindyTeammateIds) : undefined;
     },
     vendor: vendorFilter,
-  }), [hideAutomations, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
+  }), [hideAutomations, hideTaskCreated, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, cloudTeammateIds, cindyTeammateIds, vendorFilter]);
   // 「最近活跃」按当前时间截断:列表没有新数据时也要让越过截止线的任务按时移出。
   const filterTick = useHomeFilterClock(lastActivityFilter !== 'all' && screenFocused);
   const filteredSharedRows = useMemo(
@@ -2869,10 +2968,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       : null),
     [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys],
   );
-  const inboxPendingKeys = useMemo(
-    () => inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.map(row => row.key) ?? EMPTY_INBOX_PENDING_KEYS,
-    [inboxSectionsRaw],
-  );
+  const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(
     () => {
       const regular = buildHomeSections(filteredHome, groupByProject, pinnedCollapsed, {
@@ -2902,7 +2998,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   // Sorting metadata may arrive after rows. Only user actions or a new visit release
   // the displayed order; live activity, priority and host-order pushes update content.
   const displayOrderScope = JSON.stringify([preferenceOwner, selectedDeviceId, taskListMode, groupDevice, groupByProject, groupDialogue, groupAutomation,
-    sortBy, statusFilter, projectFilter, teammateFilter, vendorFilter, lastActivityFilter, hideAutomations, searchQuery]);
+    sortBy, statusFilter, projectFilter, teammateFilter, vendorFilter, lastActivityFilter, hideAutomations, hideTaskCreated, searchQuery]);
   displayOrderScopeRef.current = displayOrderScope;
   useEffect(() => {
     if (homeListCacheHydrated && homeCacheUserId && remoteSessionStore.getSessions().length) {
@@ -2926,7 +3022,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     onCommit: commitDisplayOrder,
   });
   const searchResults = indexedSearch.results;
-  const sections = useMemo(() => {
+  const sections = useMemo<HomeSection[]>(() => {
     if (!shouldReplaceListWithSearchResults(searchQuery, indexedSearch.status)) return homeSections;
     // SectionList counts section headers/footers even with no rows, suppressing
     // ListEmptyComponent. Leave the list truly empty while searching or on no hits.
@@ -3018,6 +3114,18 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const activeConnectionIssue = status !== 'online' || connectionIssue?.kind === 'unstable' ? connectionIssue : null;
   const network = useLocalNetworkStatus();
   const networkUnavailable = network === 'unavailable';
+  const avatarConnection = useMemo(() => resolveHomeAvatarConnection(
+    networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState,
+  ), [networkUnavailable, status, connectionIssue?.kind, deviceRows, getPresenceAvailability, getConnectionState, presenceVersion, connectionEpoch]);
+  const avatarValue = t(`deviceLink.avatarConnection.${avatarConnection}`);
+  const avatarName = user?.name.trim() || user?.email;
+  const avatarImage = user?.avatar;
+  const homeMenuAvatarSize = Platform.OS === 'ios' ? 'regular' : 'compact';
+  const menuAvatar = useMemo(() => homeCacheUserId ? {
+    artwork: <HomeConnectionAvatar size={homeMenuAvatarSize} surface={Platform.OS === 'ios' ? 'glass' : 'plain'}
+      imageUrl={avatarImage} name={avatarName} connection={avatarConnection} visible={!chromeMenuOpen} />,
+    value: avatarValue,
+  } : undefined, [homeCacheUserId, homeMenuAvatarSize, avatarImage, avatarName, avatarConnection, chromeMenuOpen, avatarValue]);
   // This phone was removed on the official network: the row offers 「重新加入」 instead of a resync.
   const homeRejoin = useMobileDeviceRejoin(networkUnavailable ? null : activeConnectionIssue);
   // Cached rows and failed hydration are not proof that a computer is offline.
@@ -3139,9 +3247,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [homeHeaderWidth, homeTitleSlotFrame, reportHomeTitleSlot]);
 
-  const openSession = useCallback((item: RemoteSessionListItem) => {
+  const openSession = useCallback((item: RemoteSessionListItem, fromFork = false) => {
     // 有行处于滑开状态时,点击(本行或他行)只负责收起,不进会话(iOS 列表滑动操作惯例)。
-    if (swipeRegistry.closeOpenRow()) return;
+    if (swipeRegistry.closeOpenRow() && !fromFork) return;
     holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
     advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
     leftHomeForSessionRef.current = true;
@@ -3198,6 +3306,51 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     newSessionActionRef.current = action;
     return () => { if (newSessionActionRef.current === action) newSessionActionRef.current = null; };
   }, [newSessionActionRef, openNewSession]);
+
+  const visibleListSnapshotInputRef = useRef({
+    sections,
+    sharedRows,
+    sharedCollapsed,
+    collapsedProjectKeys,
+    expandedAutomationGroups,
+    dialogueShowAll,
+  });
+  visibleListSnapshotInputRef.current = {
+    sections,
+    sharedRows,
+    sharedCollapsed,
+    collapsedProjectKeys,
+    expandedAutomationGroups,
+    dialogueShowAll,
+  };
+  useLayoutEffect(() => {
+    const bridge = sessionRemovalBridgeRef?.current;
+    if (!bridge) return;
+    const readSnapshot: NonNullable<typeof bridge.readSnapshot> = (options) => collectVisibleHomeSessionItems({
+      ...visibleListSnapshotInputRef.current,
+      projectPreviewLimit: PROJECT_PREVIEW_LIMIT,
+      isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+      ...options,
+    });
+    const prepareNextSelection = (item: RemoteSessionListItem): RemoteSessionListItem => {
+      swipeRegistry.closeOpenRow();
+      holdViewedPriorityRank(homeViewedPriorityHold, item.session.id, priorityContextRef.current);
+      advanceViewedPriorityHold(homeViewedPriorityHold, item.session.id, priorityContextRef.current, Date.now());
+      leftHomeForSessionRef.current = true;
+      setPriorityHoldEpoch((epoch) => epoch + 1);
+      const worker = workerTargets.current.get(item.session.id);
+      if (worker && !('searchFocusClientId' in item) && !('searchLocallyCached' in item)) {
+        return { ...item, session: worker };
+      }
+      return item;
+    };
+    bridge.readSnapshot = readSnapshot;
+    bridge.prepareNextSelection = prepareNextSelection;
+    return () => {
+      if (bridge.readSnapshot === readSnapshot) bridge.readSnapshot = null;
+      if (bridge.prepareNextSelection === prepareNextSelection) bridge.prepareNextSelection = null;
+    };
+  }, [sessionRemovalBridgeRef, swipeRegistry, workerTargets]);
 
   // 掌机模式:首页长按语音键直接开新任务并开始说话(新建页聚焦后接手这次按住)。
   useHandheldVoiceKey({
@@ -3265,6 +3418,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     if (nextPatch.vendorFilter !== undefined) modePatch.vendorFilter = nextPatch.vendorFilter;
     if (nextPatch.lastActivityFilter !== undefined) modePatch.lastActivityFilter = nextPatch.lastActivityFilter;
     if (nextPatch.hideAutomations !== undefined) modePatch.hideAutomations = nextPatch.hideAutomations;
+    if (nextPatch.hideTaskCreated !== undefined) modePatch.hideTaskCreated = nextPatch.hideTaskCreated;
     if (nextPatch.viewMode !== undefined) modePatch.viewMode = nextPatch.viewMode;
     if (nextPatch.taskInfoFields !== undefined) modePatch.taskInfoFields = nextPatch.taskInfoFields;
     if (Object.keys(modePatch).length > 0) {
@@ -3533,12 +3687,26 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     swipeRegistry.closeOpenRow();
     setPinnedOptionsOpen(true);
   }, [swipeRegistry]);
+  const projectBulkArchiveMode: 'archive' | 'unarchive' =
+    statusFilter === 'archived' ? 'unarchive' : 'archive';
+  const handleArchiveProject = useCallback((project: MobileHomeProjectGroup) => {
+    if (!project.deviceId || !project.workingDir) return;
+    void projectArchiveAction.run({
+      deviceId: project.deviceId,
+      deviceName: project.deviceName,
+      directory: project.workingDir,
+      projectTitle: project.title,
+      action: projectBulkArchiveMode,
+    });
+  }, [projectArchiveAction, projectBulkArchiveMode]);
   const openProjectOptions = useCallback((target: {
     title: string;
     onNewTask(): void;
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    archiveAction?: 'archive' | 'unarchive';
+    onArchiveProject?: () => void;
   }) => {
     swipeRegistry.closeOpenRow();
     setProjectOptionsTarget(target);
@@ -3574,6 +3742,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const handleChangeShowCollapsedTeammateAvatars = useCallback((value: boolean) => {
     void setShowCollapsedTeammateAvatars(value);
   }, [setShowCollapsedTeammateAvatars]);
+  const handleChangeTeammatesViewMode = useCallback((mode: HomeTeammatesViewMode) => {
+    void setTeammatesViewMode(mode);
+  }, [setTeammatesViewMode]);
   const changePinnedView = useCallback((mode: HomePinnedView) => {
     viewPrefsTouchedRef.current = true;
     setPinnedView(mode);
@@ -3764,21 +3935,19 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }, [runDisclosure, swipeRegistry]);
 
   const openProjectSessions = useCallback((project: MobileHomeProjectGroup, search = false) => {
-    if (!project.deviceId) return;
+    if (!project.deviceId || !project.workingDir) return;
     swipeRegistry.closeOpenRow();
     guardedPush({
       pathname: '/devices/[deviceId]',
       // 带上 workingDir + 项目名,让目标页只显示「这个项目」的会话(名副其实地"查看全部 N 条")。
-      // 未归类组(workingDir 为空)不传过滤参数,退化为整台设备的会话列表。
       // statusFilter 跟首页当前筛选走,归档/全部入口不能掉回默认 active。
       params: {
         deviceId: project.deviceId,
         name: project.deviceName,
         statusFilter,
         ...(search ? { search: '1' } : {}),
-        ...(project.workingDir
-          ? { workingDir: project.workingDir, projectName: project.title }
-          : {}),
+        workingDir: project.workingDir,
+        projectName: project.title,
       },
     });
   }, [guardedPush, statusFilter, swipeRegistry]);
@@ -3796,7 +3965,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   }) => (
     <HomeListRow
       inboxMode={taskListMode === 'inbox'}
-      inboxActions={section.key.startsWith('inbox-')}
+      inboxActions={section.key.startsWith('inbox-') && section.key !== 'inbox-working'}
+      workingSection={section.key === 'inbox-working'}
       expandedAutomationGroups={expandedAutomationGroups}
       isLastPinnedRow={section.key === 'pinned' && index === section.data.length - 1 && sections.length > 1}
       item={item}
@@ -3806,6 +3976,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       onOpenAutomationGroup={openAutomationGroup}
       onOpenProjectSessions={openProjectSessions}
       onNewProjectTask={openNewSession}
+      projectArchiveMode={projectBulkArchiveMode}
+      onArchiveProject={handleArchiveProject}
       onShowProjectOptions={openProjectOptions}
       onOpenSession={openSession}
       onShowOptions={showSessionOptions}
@@ -3932,6 +4104,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const displayMenuState = useMemo<HomeDisplayMenuState>(() => ({
     taskListMode,
     hideAutomations,
+    hideTaskCreated,
     groupDevice,
     hasDeviceGroups,
     groupAutomation,
@@ -3941,24 +4114,42 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     projectFilter,
     pluginFilter,
     teammateFilter: effectiveTeammateFilter,
-    showCollapsedTeammateAvatars,
     projectOrder: displayedProjectOrder,
     sortBy,
     statusFilter,
     taskInfoFields,
     vendorFilter,
     viewMode,
-  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, showCollapsedTeammateAvatars, displayedProjectOrder, groupAutomation, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
-  // 在看已归档任务时,顶栏「⋯」带提醒点(iOS 系统顶栏 / 自绘按钮两条路径共用这一个判据),
-  // 同时把状态写进无障碍名称,读屏用户不用打开菜单也知道列表不是平常的进行中任务。
+  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideTaskCreated, displayedProjectOrder, groupAutomation, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
   const archivedReminder = taskListMode === 'tasks' && statusFilter === 'archived';
-  const displayFilterReminder = archivedReminder || (taskListMode === 'inbox' && contentFilterCount > 0);
   const displayA11y = archivedReminder
     ? t('devices.list.a11y.openDisplaySettingsWithStatus', { status: t('devices.list.search.filter.status.archived') })
     : t('devices.list.a11y.openDisplaySettings');
   const pluginSourceOptions = useMemo(() => [...new Map(homeSessions.flatMap(session =>
     session.source === 'plugin-page' && session.pluginSession ? [[session.pluginSession.instanceId, session.pluginSession] as const] : [],
   )).values()], [homeSessions]);
+  const pluginEngineCacheVersion = usePluginEngineCacheVersion();
+  const pluginHarnessOptions = useMemo(() => {
+    void pluginEngineCacheVersion;
+    const titles = new Map<string, string | undefined>();
+    const visit = (item: RemoteSessionListItem) => {
+      for (const { session } of item.automationGroup?.items ?? [item]) {
+        const key = sessionHarnessKey(session);
+        if (!isPluginHarnessKey(key) || titles.get(key)) continue;
+        const remote = session as RemoteSession;
+        const engine = resolveCachedPluginEngine(remote.deviceLinkDeviceId, remote.providerId, remote.agentDeviceId);
+        titles.set(key, engine?.name);
+      }
+    };
+    for (const project of projectFilterUniverse.projects) {
+      for (const item of project.sessions) visit(item);
+    }
+    for (const item of projectFilterUniverse.chats) visit(item);
+    for (const item of projectFilterUniverse.pinned) visit(item);
+    const fallback = t('devices.list.menu.filterVendor.acp');
+    return [...titles].map(([key, title]) => ({ key, title: title || fallback }))
+      .sort((left, right) => left.title.localeCompare(right.title) || left.key.localeCompare(right.key));
+  }, [pluginEngineCacheVersion, projectFilterUniverse, t]);
   const homeDisplayPullDownActions = useMemo(
     () => buildHomeDisplayPullDownActions({
       // 与项目候选的 sessionCount 同口径:自动化组行按组内运行数计。
@@ -3972,18 +4163,17 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       })),
       teammates: teammateOptions,
       plugins: pluginSourceOptions,
+      pluginHarnesses: pluginHarnessOptions,
       state: displayMenuState,
       t,
     }),
-    [displayMenuState, teammateOptions, pluginSourceOptions, projectFilterUniverse.chats, projectFilterUniverse.projects, selectedDeviceId, t],
+    [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.chats, projectFilterUniverse.projects, selectedDeviceId, t],
   );
   const handleDisplayAction = useCallback((id: string) => {
     const patch = homeDisplayActionPatch(id, displayMenuState);
     if (!patch) return;
-    if (patch.showCollapsedTeammateAvatars !== undefined) {
-      void setShowCollapsedTeammateAvatars(patch.showCollapsedTeammateAvatars);
-    } else applyDisplayView(patch);
-  }, [applyDisplayView, displayMenuState, setShowCollapsedTeammateAvatars]);
+    applyDisplayView(patch);
+  }, [applyDisplayView, displayMenuState]);
   // iOS 系统顶栏的菜单项是顶栏选项的一部分,任何变化都会重建顶栏并关掉展开中的菜单。
   // 菜单内容按结构比较、回调走 ref 保持同一引用:后台同步刷新任务列表时,菜单没实质变化
   // 就不重建顶栏;只有用户自己的勾选会更新它。
@@ -4008,82 +4198,25 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const keepMenuTopLeft = nativeHomeHeader && homeGeometry.barEdge !== 'none';
   const nativeHeaderHeight = useOptionalHeaderHeight();
   const homeStatusRowReserve = sharedStatusRowTrailingReserve(homeGeometry, nativeHeaderHeight);
-  const chromeHeight = nativeHomeHeader
+  const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
+  const baseChromeHeight = nativeHomeHeader
     ? nativeHeaderHeight + (headerHeight ?? 0)
     : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
-  const inboxPendingHeaderRef = useRef<ViewInstance>(null);
-  const inboxContentFiltered = contentFilterCount > 0 || Boolean(searchQuery.trim());
-  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxContentFiltered
-    && screenFocused && active && homeAppActive;
-  const inboxCelebrationScope = JSON.stringify([
-    selectedDeviceId,
-    preferenceOwner,
-    accountGeneration,
-    inboxCelebrationEligible,
-  ]);
-  const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
-  const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
-  const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());
-  const [inboxDispositionRevision, setInboxDispositionRevision] = useState(0);
+  const chromeHeight = baseChromeHeight + (embedded ? 0 : floatingVoiceTopInset);
+  const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
+  const lastInboxPendingCountRef = useRef(inboxPendingCount);
+  const entryPlayed = useRef(false);
   const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
-  const [inboxCelebration, setInboxCelebration] = useState<{
-    scope: string; nonce: number; origin: InboxClearOrigin;
-  } | null>(null);
-  const inboxCelebrationFallbackRef = useRef({ screenWidth, screenHeight, chromeHeight });
-  inboxCelebrationFallbackRef.current = { screenWidth, screenHeight, chromeHeight };
-  useEffect(() => subscribeInboxDispositions(() => setInboxDispositionRevision(value => value + 1)), []);
   useLayoutEffect(() => {
-    const scopeChanged = lastInboxCelebrationScopeRef.current !== inboxCelebrationScope;
-    if (scopeChanged || !inboxCelebrationEligible) {
-      lastInboxCelebrationScopeRef.current = inboxCelebrationScope;
-      lastInboxPendingKeysRef.current = inboxPendingKeys;
-      inboxDeparturesRef.current.clear();
-      if (scopeChanged) setInboxCelebration(null);
-      return;
-    }
-    const previousKeys = lastInboxPendingKeysRef.current;
-    if (inboxPendingKeys.length > 0 && previousKeys.length === 0) {
+    if (inboxPendingCount > 0 && lastInboxPendingCountRef.current === 0) {
       // Pre-roll the next cleared mood while the empty state is unmounted so clearing
       // optimistically never swaps moods mid-transition once the RPC settles.
+      entryPlayed.current = false;
       setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    lastInboxPendingKeysRef.current = inboxPendingKeys;
-    const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
-    if (clear?.status !== 'success') return;
-    const launch = (origin: InboxClearOrigin) => {
-      playHaptic('commit');
-      setInboxCelebration(previous => ({ scope: inboxCelebrationScope, nonce: (previous?.nonce ?? 0) + 1, origin }));
-    };
-    if (clear.origin) {
-      launch(clear.origin);
-      return;
-    }
-    let cancelled = false;
-    const { screenWidth: width, screenHeight: height, chromeHeight: topChrome } = inboxCelebrationFallbackRef.current;
-    const fallbackOrigin: InboxClearOrigin = { x: width / 2, y: Math.min(height * 0.3, topChrome + 80) };
-    const headerNode = inboxPendingHeaderRef.current;
-    if (headerNode?.measureInWindow) {
-      headerNode.measureInWindow((x, y, headerWidth, headerHeight) => {
-        if (cancelled) return;
-        launch(
-          headerWidth > 0 && headerHeight > 0
-            ? { x: x + headerWidth / 2, y: y + headerHeight / 2 }
-            : fallbackOrigin,
-        );
-      });
-    } else {
-      launch(fallbackOrigin);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    inboxCelebrationEligible,
-    inboxCelebrationScope,
-    inboxDispositionRevision,
-    inboxPendingKeys,
-  ]);
+    lastInboxPendingCountRef.current = inboxPendingCount;
+  }, [inboxPendingCount]);
   const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
@@ -4108,6 +4241,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         sections={sections}
         ListHeaderComponent={<>
         <HomeTeammatesSection
+          viewMode={teammatesViewMode}
+          onChangeViewMode={handleChangeTeammatesViewMode}
           showCollapsedAvatars={showCollapsedTeammateAvatars}
           onChangeShowCollapsedAvatars={handleChangeShowCollapsedTeammateAvatars}
           context={teammatesSectionContext}
@@ -4265,8 +4400,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           if (section.key.startsWith('inbox-')) {
             const closed = inboxCollapsed.has(section.key);
             return <Pressable
-              ref={section.key === 'inbox-inbox' ? inboxPendingHeaderRef : undefined}
-              collapsable={section.key === 'inbox-inbox' ? false : undefined}
               testID={`home.${section.key}`}
               accessibilityRole="button"
               accessibilityState={{ expanded: !closed }}
@@ -4321,12 +4454,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }}
         renderSectionFooter={({ section }) => {
           if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0 && !initialHomeLoading) {
-            return inboxContentFiltered ? (
+            return inboxNarrowFiltered ? (
               <View style={styles.inboxEmptyFilterRow} testID="home.inboxFilterEmpty">
                 <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
               </View>
             ) : (
-              <TaskInboxClearedState moodId={inboxClearedMood} />
+              <TaskInboxClearedState key={inboxClearedMood} moodId={inboxClearedMood} entryPlayed={entryPlayed} />
             );
           }
           return section.key === 'pinned' && sections.length > 1
@@ -4446,14 +4579,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           onPress={(origin) => openNewSession(undefined, undefined, undefined, origin)} />
       )}
 
-      {inboxCelebrationEligible && inboxCelebration?.scope === inboxCelebrationScope ? (
-        <ConfettiBurst
-          key={inboxCelebration.nonce}
-          origin={inboxCelebration.origin}
-          onDone={() => setInboxCelebration(current => current === inboxCelebration ? null : current)}
-        />
-      ) : null}
-
   </>);
   return (
     <View
@@ -4469,8 +4594,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           syncing={quietSyncing}
           displayA11y={displayA11y}
           displayActions={stableDisplayActions}
-          displayBadge={displayFilterReminder}
           menuA11y={t('devices.list.a11y.openMenu')}
+          menuAvatar={menuAvatar}
           onDisplayAction={stableDisplayAction}
           onOpenDeviceMenu={openDeviceMenu}
           onOpenMenu={openChromeMenu}
@@ -4500,10 +4625,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         {/* 临时任务列表抽屉同样放系统菜单:关闭走遮罩、左滑和系统返回。 */}
         <HomeHeaderGlassButton
           accessibilityLabel={t('devices.list.a11y.openMenu')}
+          accessibilityValue={menuAvatar?.value}
+          artworkSize={menuAvatar ? (Platform.OS === 'ios' ? navigationChrome.target : iconSize.display) : iconSize.action}
           onPress={openChromeMenu}
           testID="home.chromeMenu"
         >
-          <Menu color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+          {menuAvatar?.artwork ?? <Menu color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />}
         </HomeHeaderGlassButton>
         </View>
         {showRemoteGuide ? (
@@ -4560,11 +4687,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             ) : null}
             {/* 侧栏本地菜单完整保留分组和多层筛选;系统顶栏继续使用自己的原生菜单。 */}
             <HomeDisplayMenu actions={stableDisplayActions} onAction={stableDisplayAction} accessibilityLabel={displayA11y}>
-              <View>
-                <Ellipsis color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
-                {/* 在看已归档任务时标一个点,提醒列表不是平常的进行中任务。 */}
-                {displayFilterReminder ? <FilterReminderDot offset={styles.displayFilterDotOffset} testID="home.displayFilterDot" /> : null}
-              </View>
+              <Ellipsis color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
             </HomeDisplayMenu>
           </View>
         )}
@@ -4676,6 +4799,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         visible={deviceMenuOpen}
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={chromeMenuOpen}>{() => <HomeChromeDrawer
+        accountAvatar={user && <View accessible accessibilityRole="image"
+          accessibilityLabel={t('deviceLink.avatarConnection.label')} accessibilityValue={{ text: avatarValue }}>
+          <HomeConnectionAvatar size="regular" imageUrl={avatarImage} name={avatarName}
+            connection={avatarConnection} visible={chromeMenuOpen} />
+        </View>}
         footer={chromeMenuOpen ? <DrawerUsage
           onOpen={() => {
             pendingMenuActionRef.current = null;
@@ -4772,43 +4900,60 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       />}</MountOnFirstOpen>
       <MountOnFirstOpen open={projectOptionsTarget !== null}>{() => {
         const target = projectOptionsTarget;
-        const sections: HomeSectionOptionsGroup[] = target ? [{
-          id: 'actions',
-          items: [
-            {
-              id: 'newTask',
-              title: t('devices.list.projectActions.newTask'),
-              sfSymbol: 'square.and.pencil',
-              icon: SquarePen,
-              testID: 'home.projectOptions.newTask',
-              onPress: () => runAfterProjectOptionsClose(target.onNewTask),
-            },
-            {
-              id: 'allTasks',
-              title: t('devices.list.projectActions.allTasks'),
-              sfSymbol: 'list.bullet',
-              icon: List,
-              testID: 'home.projectOptions.allTasks',
-              onPress: () => runAfterProjectOptionsClose(target.onOpenProject),
-            },
-            {
-              id: 'search',
-              title: t('devices.list.projectActions.search'),
-              sfSymbol: 'magnifyingglass',
-              icon: Search,
-              testID: 'home.projectOptions.search',
-              onPress: () => runAfterProjectOptionsClose(target.onSearchProject),
-            },
-            ...(target.onSettings ? [{
-              id: 'settings',
-              title: t('settings.projectInfo.title'),
-              sfSymbol: 'gearshape',
-              icon: Settings,
-              testID: 'home.projectOptions.settings',
-              onPress: () => runAfterProjectOptionsClose(target.onSettings!),
-            }] : []),
-          ],
-        }] : [];
+        const sections: HomeSectionOptionsGroup[] = target ? [
+          {
+            id: 'actions',
+            items: [
+              {
+                id: 'newTask',
+                title: t('devices.list.projectActions.newTask'),
+                sfSymbol: 'square.and.pencil',
+                icon: SquarePen,
+                testID: 'home.projectOptions.newTask',
+                onPress: () => runAfterProjectOptionsClose(target.onNewTask),
+              },
+              {
+                id: 'allTasks',
+                title: t('devices.list.projectActions.allTasks'),
+                sfSymbol: 'list.bullet',
+                icon: List,
+                testID: 'home.projectOptions.allTasks',
+                onPress: () => runAfterProjectOptionsClose(target.onOpenProject),
+              },
+              {
+                id: 'search',
+                title: t('devices.list.projectActions.search'),
+                sfSymbol: 'magnifyingglass',
+                icon: Search,
+                testID: 'home.projectOptions.search',
+                onPress: () => runAfterProjectOptionsClose(target.onSearchProject),
+              },
+              ...(target.onSettings ? [{
+                id: 'settings',
+                title: t('settings.projectInfo.title'),
+                sfSymbol: 'gearshape',
+                icon: Settings,
+                testID: 'home.projectOptions.settings',
+                onPress: () => runAfterProjectOptionsClose(target.onSettings!),
+              }] : []),
+            ],
+          },
+          ...(target.onArchiveProject ? [{
+            id: 'manage',
+            items: [{
+              id: 'archiveProject',
+              title: t(
+                target.archiveAction === 'unarchive'
+                  ? 'devices.list.projectActions.unarchiveAll'
+                  : 'devices.list.projectActions.archiveAll',
+              ),
+              sfSymbol: target.archiveAction === 'unarchive' ? 'tray.and.arrow.up' : 'archivebox',
+              icon: target.archiveAction === 'unarchive' ? ArchiveRestore : Archive,
+              testID: 'home.projectOptions.archiveAll',
+              onPress: () => runAfterProjectOptionsClose(target.onArchiveProject!),
+            }],
+          }] : []),
+        ] : [];
         return (
           <HomeSectionOptionsSheet
             visible={target !== null}
@@ -4869,6 +5014,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
       }}</MountOnFirstOpen>
       <MountOnFirstOpen open={actionSheetSession !== null}>{() => <SessionOptionsPresenter
+        allowAiRename={allowMenuAiRename}
+        allowFork={allowMenuFork}
         inboxMode={sessionOptionsInboxMode(taskListMode === 'inbox', actionSheetContext)}
         session={actionSheetSession}
         onAction={handleSessionSheetAction}
@@ -4882,6 +5029,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onClose={closeSnooze} onClosed={handleSnoozeClosed} onConfirm={confirmSnooze} />}</MountOnFirstOpen>
       <MountOnFirstOpen open={renameSessionTarget !== null}>{() => <RenameSessionModal
         draft={renameSessionDraft}
+        generating={aiRenameBusy}
+        onGenerate={generateAiRename}
         onCancel={closeRenameSession}
         onChangeDraft={setRenameSessionDraft}
         onConfirm={confirmRenameSession}
@@ -5251,6 +5400,8 @@ function ProjectRow({
   onOpenProject,
   onNewTask,
   onSearchProject,
+  onArchiveProject,
+  projectArchiveMode = 'archive',
   onShowOptions,
   onOpenSession,
   onToggle,
@@ -5276,12 +5427,16 @@ function ProjectRow({
   onOpenProject(): void;
   onNewTask(): void;
   onSearchProject(): void;
+  onArchiveProject?: () => void;
+  projectArchiveMode?: 'archive' | 'unarchive';
   onShowOptions?: (target: {
     title: string;
     onNewTask(): void;
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    archiveAction?: 'archive' | 'unarchive';
+    onArchiveProject?: () => void;
   }) => void;
   onOpenSession(item: RemoteSessionListItem): void;
   onToggle(): void;
@@ -5405,8 +5560,24 @@ function ProjectRow({
       onOpenProject,
       onSearchProject,
       onSettings: hostKey && project.deviceId ? () => setSettingsOpen(true) : undefined,
+      archiveAction: projectArchiveMode,
+      onArchiveProject:
+        hostKey && !hostKey.startsWith('remote:') && project.deviceId && onArchiveProject
+          ? onArchiveProject
+          : undefined,
     });
-  }, [actionable, hostKey, onNewTask, onOpenProject, onSearchProject, onShowOptions, project.deviceId, project.title]);
+  }, [
+    actionable,
+    hostKey,
+    onArchiveProject,
+    onNewTask,
+    onOpenProject,
+    onSearchProject,
+    onShowOptions,
+    project.deviceId,
+    project.title,
+    projectArchiveMode,
+  ]);
   useEffect(() => {
     if (!optionOpenersRef || kind !== 'project' || !actionable || !onShowOptions) return;
     const map = optionOpenersRef.current;
@@ -5541,7 +5712,7 @@ function ProjectRow({
       testID={groupTestID}
     >
       {settingsOpen && hostKey && project.deviceId && <ProjectSettingsSheet deviceId={project.deviceId} projectKey={hostKey}
-        title={project.title} deviceName={project.deviceName} directory={project.workingDir} visible={settingsOpen} onClose={() => setSettingsOpen(false)} />}
+        title={project.title} deviceName={project.deviceName} directory={project.workingDir} archiveAction={projectArchiveMode} visible={settingsOpen} onClose={() => setSettingsOpen(false)} />}
       {windowingEnabled && scrollY ? (
         <HomeProjectWindowAnchorTracker
           childOffsets={estimatedChildOffsets}
@@ -5675,12 +5846,15 @@ function HomeListRowInner({
   item,
   inboxMode,
   inboxActions,
+  workingSection = false,
   machineIdentity,
   nextIsBlock,
   onArchive,
   onOpenAutomationGroup,
   onOpenProjectSessions,
   onNewProjectTask,
+  projectArchiveMode,
+  onArchiveProject,
   onShowProjectOptions,
   onOpenSession,
   onProjectDragEnd,
@@ -5712,6 +5886,7 @@ function HomeListRowInner({
 }: {
   inboxMode: boolean;
   inboxActions: boolean;
+  workingSection?: boolean;
   expandedAutomationGroups: readonly string[];
   /** 置顶段的末行与下一段共用分隔线。 */
   isLastPinnedRow: boolean;
@@ -5722,12 +5897,16 @@ function HomeListRowInner({
   onOpenAutomationGroup(group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }): void;
   onOpenProjectSessions(project: MobileHomeProjectGroup, search?: boolean): void;
   onNewProjectTask(project: MobileHomeProjectGroup): void;
+  projectArchiveMode: 'archive' | 'unarchive';
+  onArchiveProject(project: MobileHomeProjectGroup): void;
   onShowProjectOptions(target: {
     title: string;
     onNewTask(): void;
     onOpenProject(): void;
     onSearchProject(): void;
     onSettings?: () => void;
+    archiveAction?: 'archive' | 'unarchive';
+    onArchiveProject?: () => void;
   }): void;
   onOpenSession(item: RemoteSessionListItem): void;
   onProjectDragEnd?: () => void;
@@ -5817,6 +5996,8 @@ function HomeListRowInner({
         onOpenProject={item.kind === 'dialogue' ? onShowAllDialogue : () => onOpenProjectSessions(item.project)}
         onNewTask={() => onNewProjectTask(item.project)}
         onSearchProject={() => onOpenProjectSessions(item.project, true)}
+        projectArchiveMode={projectArchiveMode}
+        onArchiveProject={item.kind === 'project' ? () => onArchiveProject(item.project) : undefined}
         onShowOptions={onShowProjectOptions}
         onOpenSession={onOpenSession}
         onToggle={() => onToggleProject(item.project.key)}
@@ -5842,6 +6023,7 @@ function HomeListRowInner({
       disableLongPressOptions={Boolean(pinnedDragGesture)}
       dragging={pinnedDragging}
       inboxMode={inboxMode}
+      workingSection={workingSection}
       expandedAutomationGroups={expandedAutomationGroups}
       hideDivider={nextIsBlock || isLastPinnedRow}
       item={item.item}
@@ -5868,6 +6050,7 @@ function HomeListRowInner({
   return (
     <SwipeableSessionRow
       inboxMode={inboxActions}
+      hideRightActions={workingSection}
       pinnedSection={item.source === 'pinned'}
       onSnooze={swipe.onSnooze}
       onComplete={swipe.onComplete}
@@ -5894,6 +6077,7 @@ export const HomeSessionRow = memo(HomeSessionRowInner, homeRowPropsEqual);
 function HomeSessionRowInner({
   accessibilityHint,
   inboxMode = false,
+  workingSection = false,
   asBlock = false,
   automationChildTestID,
   automationChildrenTestID,
@@ -5931,6 +6115,7 @@ function HomeSessionRowInner({
    */
   asBlock?: boolean;
   inboxMode?: boolean;
+  workingSection?: boolean;
   automationChildTestID?: string;
   automationChildrenTestID?: string;
   canMoveDown?: boolean;
@@ -6093,6 +6278,7 @@ function HomeSessionRowInner({
                 swipe.registry.closeOpenRow();
                 const session = latestMobileSessionRow(item).session as RemoteSession;
                 if (pinnedView) swipe.onShowOptions(session, { pinnedSection: true });
+                else if (workingSection) swipe.onShowOptions(session, { workingSection: true });
                 else swipe.onShowOptions(session);
               }
               break;
@@ -6109,6 +6295,7 @@ function HomeSessionRowInner({
                 swipe.registry.closeOpenRow();
                 const session = latestMobileSessionRow(item).session as RemoteSession;
                 if (pinnedView) swipe.onShowOptions(session, { pinnedSection: true });
+                else if (workingSection) swipe.onShowOptions(session, { workingSection: true });
                 else swipe.onShowOptions(session);
               }
             : onLongPress}
@@ -6663,7 +6850,6 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   headerActionsWide: {
     width: navigationChrome.target * 2 + spacing.xs,
   },
-  displayFilterDotOffset: { top: -1, right: -2 },
   // 菜单外层替标题占住顶栏中间的剩余宽度,长设备名在这里截断而不是挤开右侧按钮。
   headerTitleSlot: {
     flex: 1,

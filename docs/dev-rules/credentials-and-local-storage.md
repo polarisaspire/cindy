@@ -414,7 +414,7 @@ relay 原有 60 秒主动续期节流保持不变。
 | SSH 访问：发起端状态记录 | `owners/<owner-key>/ssh-device-access.json`（同目录 `ssh-device-access.json.lock` 是跨进程锁）：记录专用密钥对应的本机设备 id，以及各被控设备的别名、用户是否删除过主机、访问状态、最近的地址与端口、公钥指纹和公开的主机密钥；不含专用私钥。账号作用域未确定时不读写；跨进程锁内以 0600 临时文件原子替换，读取失败时保留原文件并停止该账号的自动登记。换账号或登出时记录留在原账号目录，旧账号的在途工作不能写入新账号目录。见 `ssh-access/sshDeviceAccessRecord.ts`、`sshAccessController.desktop.ts` |
 | SSH 访问：发起端主机配置 | 用户主目录的 `~/.ssh/cindy.conf` 是 Cindy 管理的 SSH Host 配置，`~/.ssh/config` 只插入指向它的 Include；每台被控设备的 Host 别名同时是「SSH 远程主机」列表的 hostId，配置含地址、端口、用户名、专用私钥路径，以及固定的 `HostKeyAlias cindy-device-<设备 id>`、`UserKnownHostsFile ~/.ssh/cindy_known_hosts` 和严格主机密钥检查，不含私钥正文。新文件以 0600 创建，已有文件保留原权限；比较原内容后原子替换，别名改名时原地更新 Host 块。用户删除主机后只移除该块，不因设备变化自动加回；登出或换账号不自动删除已有主机块。见 `remote-ssh/index.ts`、`packages/maker-remote-ssh/src/sshConfig.ts` |
 | SSH 访问：发起端主机密钥 | 用户主目录的 `~/.ssh/cindy_known_hosts`（同目录 `cindy_known_hosts.lock` 是跨进程锁）由 Cindy 写入被控设备公开的 SSH 主机密钥，按固定 `cindy-device-<设备 id>` 而非可变 Host 别名归属；Cindy 不读写用户的 `~/.ssh/known_hosts`。多个 profile／账号共用此文件时只替换指定 HostKeyAlias 的行，其余字节保留；`~/.ssh` 缺失时以 0700 创建，跨进程锁与冲突比较后用 0600 临时文件原子替换。符号链接、非普通文件或过大文件拒绝改写；登出或换账号不清空已有行。见 `ssh-access/knownHostsFile.ts` |
-| 设备身份替换记录 | profile 根 `device-identity.json`，Desktop 与使用同一 profile 的 Node Host 共读：`{ version: 1, deviceId, replaces, retiredDeviceIds?, createdAt }`，`deviceId` 为随机 64 位小写十六进制，`replaces` 为本机的硬件设备身份，`retiredDeviceIds` 记录已让出的替换身份，供 Agent-Net 识别旧证书。只在确认「另一台电脑在用本机设备身份」后由用户点击写入（原子替换），写完重启生效；启动时只有 `replaces` 等于本机当前硬件身份才采用，profile 被复制到硬件身份不同的电脑或硬件身份变化时自动回到硬件身份；记录缺失或损坏同样回到硬件身份，不会让没换过身份的电脑变化。显式 `XDT_DEVICE_ID_OVERRIDE` 始终优先。不含凭证，不按账号隔离，退出或切换账号不删除；删除文件即回到硬件身份。见 `deviceId.ts` 与 `device-link/deviceIdentityConflict.ts` |
+| 设备身份替换记录 | profile 根 `device-identity.json`，Desktop 与使用同一 profile 的 Node Host 共读：`{ version: 1, deviceId, replaces, retiredDeviceIds?, createdAt }`，`deviceId` 为随机 64 位小写十六进制，`replaces` 为本机的硬件设备身份，`retiredDeviceIds` 记录已让出的替换身份，供 Agent-Net 识别旧证书。两种来源：一是用户在「另一台电脑在用本机设备身份」提示中确认后写入（原子替换，重启生效）；二是全新 Linux 云桌面在首次报到前（`/etc/cindy-cloud/enrollment.json` 有效且既无 `~/.local/state/cindy-cloud/<requestId>/{signed-in,linked,pkce}` 标记，也无 `safe-storage` 持久登录凭证或 PKCE 验证器文件，失败闭锁）以 `wx` + 硬链接仅在缺失时原子创建 0600 文件，避免宿主机固定 `machine-id` / `product_uuid` 在重装或回收复用后撞上已退役的云设备号，已登录过的云桌面原地升级保持原身份不变。启动时只有 `replaces` 等于本机当前硬件身份才采用，profile 被复制到硬件身份不同的电脑或硬件身份变化时自动回到硬件身份；记录缺失或损坏同样回到硬件身份，不会让没换过身份的电脑变化。显式 `XDT_DEVICE_ID_OVERRIDE` 始终优先。不含凭证，不按账号隔离，退出或切换账号不删除；删除文件即回到硬件身份。见 `deviceId.ts` 与 `device-link/deviceIdentityConflict.ts` |
 | 自动化任务 Webhook | `owners/<账号>/schedule-webhooks/`：`state.json` 存本机端口、排队事件所属的本机路由 ID、固定元数据和 24 小时投递回执，不含请求正文和密钥；`secrets/<路由 ID>.enc` 存开发版本机入口的 safeStorage 加密签名密钥；`remote-identities.json` 只存任务 ID 与本机触发路由 ID 的对应关系，不含云端 URL 或密钥，创建请求前落盘、云端删除确认后清除，离线关闭时保留以防重启复用旧地址。宿主创建时固定账号目录，队列、身份与密钥的读写及清理始终使用该目录，停止后的迟到操作不得改用新账号目录。均为 0600 原子写入；触发条件关闭或任务删除时清理本机队列与密钥，启动时补清孤儿文件。加密不可用时生成密钥明确报错，不回退明文；启动不访问钥匙串，首个事件才解密。见 `scheduler-host/webhook/index.ts` 与 `__tests__/host.test.ts` |
 | macOS 桌面小组件数据 | `~/Library/Application Support/<应用 bundle id>/Widgets/usage-widget-snapshot.json`，Desktop 主进程在桌面上放了 Cindy 小组件时写入，内容与手机组件读到的快照相同（订阅余量与每日用量，不含凭证），原子替换写入、权限 0600。桌面小组件扩展的沙盒只开放这一目录、只读（`native/desktop-widgets/build.mjs` 按 bundle id 生成路径与 entitlements）。退出登录后写成空状态，不再保留上一个账号的读数；App 卸载不会自动删除。见 `apps/desktop/src/main/quota-overview/desktopWidgets.ts` |
 | Mobile 登录凭证 | `expo-secure-store` 的 `cindy.mobile.auth.session.v1`（当前登录的 refresh token 与区域）和 `cindy.mobile.auth.accounts.v1`（已存账号的凭证）。iOS 钥匙串档位为「开机后首次解锁起可读写」（`AFTER_FIRST_UNLOCK`）：用户在锁屏通知或 Apple Watch 上点了按钮，App 要在后台续期登录才能把结果送到电脑，见[通知上的按钮](../product-rules/notification-actions.md)。两项必须同档——续期同时读写二者，只改一项会在锁屏时提前失败。普通构建的已有条目在下一次写入时改档；其余钥匙串条目保持「解锁时可读」，锁屏后台冷启动由 `lockedLaunchGate.ts` 等待解锁。CarPlay 构建例外（2026-11-13 经用户确认）：仅设备 ID、官方 Agent Net 身份和自建中转连接秘密使用 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`，登录两项仍用原档位。启动闸门先原地迁移这些精确槽位的访问属性，再检查实际可读性；旧条目迁移及每次重启后的首次使用仍需解锁，其他条目不放宽。迁移不复制值、不重建身份、不恢复已删除条目，详见 [CarPlay 首版](../research/carplay-voice-first-version.md)。锁屏时读不到这两项不算退出登录：续期报 `AUTH_STORAGE_LOCKED`，调用方按可重试失败处理，不清本机数据。冷启动仅在账号与区域均匹配时展示缓存资料；暂时无法确认身份则显示「正在恢复登录状态」，回前台、网络恢复和退避计时会重试。普通业务 401 最多续期重放一次，续期的网络错误、5xx 或无法识别的 401 均保留会话。认证服务明确拒绝现有凭证时要求重新登录。若读取成功但账号库已损坏，登录页提供恢复入口，只有成功完成显式登录后才修复该记录。见 `apps/mobile/src/auth/secureStorage.ts` |
@@ -432,7 +432,7 @@ relay 原有 60 秒主动续期节流保持不变。
 | 对话交给插件的文件副本 | `owners/<账号>/ghost-handoff/<插件实例键>/<uuid>/`：以清理后的原文件名（每段最多 64 字符、无保留字符与尾点、避开 Windows 保留名）存批准时读入的字节，便于用户在设置页打开目录后认出；`.cindy-handoff.json` 只含显示用原文件名、磁盘文件名、类型、大小、SHA-256 与时间，不含原路径。写入先落 `.tmp/<uuid>` 并刷盘后整目录改名；删除先改名进 `.tmp/del-*`。连续 7 天未使用（签发页面地址、页面读取、上传成功会顺延）后在访问时、启动后延迟清理及切换账号时删除，卸载随插件删除，换源随归档实例键搬走；每实例 512 MiB／200 个。见 `cindy-brain/handoffStore.ts` |
 | 可丢弃的临时数据                    | `app.getPath('temp')` 或 `os.tmpdir()` 下的任务专属目录                                                                                                                                                                                                                                                                                                                                                         |
 | 测试生成物                          | `os.tmpdir()` 下通过 `mkdtemp` 创建的独立目录，并在测试结束时清理                                                                                                                                                                                                                                                                                                                                               |
-| Skill 卸载清理回执                  | `app.getPath('userData')/skillhub/uninstall-cleanups/<token>.json`，记录操作 owner、旧文件/注册/偏好身份与完成阶段；跨窗口和重启保留，当前 owner 重试完成后删除，不作为授权凭据                                                                                                                                                                                                                                 |
+| Skill 卸载清理回执                  | `app.getPath('userData')/skillhub/uninstall-cleanups/<token>.json`，记录操作 owner、旧文件/注册/偏好身份与完成阶段；跨窗口和重启保留，当前 owner 重试完成后删除，不作为授权凭据。身份精度及版本兼容见下文「Skill 卸载回执的文件身份」 |
 | 跨 profile 的 Cindy 内置 Skill 副本 | `app.getPath('appData')/Cindy/shared-system-skills`，只保存随应用发布、可由 bundle 重建的官方 Skill；Global、China、dev 与 isolated profile 共用稳定物理路径，更新和共享发现链接必须持有下述互斥锁                                                                                                                                                                                                              |
 | 跨 profile 的共享 Skill 文件互斥    | `app.getPath('appData')/Cindy/shared-skill-mutation-locks`，仅存文件锁及未完成操作的 token/名称哈希，保证正式版/dev/isolated 共用；短期锁复用既有崩溃回收，持久屏障必须等对应清理完成后删除，读取损坏只阻止相关名称                                                                                                                                                                                             |
 | 旧跨 profile 的 worktree 借用租约   | `app.getPath('appData')/Cindy/shared-worktree-runtime-leases`，内置模拟器下线后不再创建共享租约；回收器仍读取旧证据并重试已有 `.release` 回执。普通 Agent 的当前 profile 租约（`userData/worktree-runtime-leases`）照常创建与释放；持有它的主进程每 5 分钟刷新一次修改时间作为心跳（租约带 `heartbeatMs`）。租约只在显式释放后，或下列条件同时满足时不再保护：持有进程与记录的子进程都已不在（进程已退出，或该进程号已被启动更晚的进程复用：租约带持有进程自己的系统身份 `processIdentity` 时比对系统记录的启动时间，不受事后校时影响，旧租约与子进程比对租约最后修改时间；租约只由写入进程自己持有、不会被接管，因此不按进程名豁免；身份查询失败按仍在处理）；并且租约写于本次开机之前（留 10 分钟时钟余量），或最后一次心跳距今超过 1 小时（无心跳的旧客户端租约为 24 小时）。当前进程持有的租约、兼容的存活实例的租约始终保护。`.dev-instances` 里不支持租约协议的旧实例登记，在进程身份证明进程号被复用时不再一票否决；身份查询失败时，开机前登记的也按复用处理，POSIX 的 SingletonLock 仍要先核对进程身份。见 `worktree/runtimeLeases.ts` |
@@ -505,6 +505,33 @@ relay 原有 60 秒主动续期节流保持不变。
   实现见 `packages/opencli-vendor/cindy/host.ts` 与
   `apps/desktop/src/main/mcp-integrations/browser-backend/rsb-webview-upload-policy.ts`；
   回归见对应上传策略测试和 `packages/lizi-mcps/src/browser/opencli-recipes.test.ts`。
+
+### Skill 卸载回执的文件身份
+
+SkillHub 的后台对账和卸载回执共用 `skillhub/uninstallJournal.ts` 的文件身份读取。
+新回执为 version 2，以十进制字符串保存 BigInt dev、ino 和 birthtimeNs，并区分链接本身与
+跟随链接的来源；Windows 的大整数（含有符号值）不能先转成 Number。移入回收站前再次核验
+操作目录项和来源，恢复流程只清理旧元数据或链接，不重复移入回收站。
+
+读取 version 1 时，只有 dev／ino 都是安全整数、ino 非零，且原 Number birthtimeMs
+与当前纳秒时间按 Node 的 seconds * 1000 + nanoseconds / 1e6 计算一致，才认可相同身份。
+已证明缺失或替换的目录项可继续按旧恢复条件收尾：即使旧 dev／ino 不安全，只要当前
+dev／ino 的旧 Number 投影、原 birthtimeMs、链接类型或已保存的 readlink 目标不匹配，
+就已证明不是原项。操作项和发现链接共用完整条目判定；目标不可读时保留回执和屏障。
+投影全部相同但旧身份精度不可证明时，保留数据、回执与原共享
+mutation 屏障，不把跳过清理当成完成。completed 阶段只重试最终收尾，不重放身份相关副作用。
+存量回执不批量转换，不改变 owner、批准、卸载授权或租约范围。
+
+新 version 2 回执以 `deferIgnore: true` 保存自动同步退订意图，调用回收站前不写退订。
+只有 removed 结果，或 prepared 的旧操作项已证明缺失，才先持久推进 removed 后提交退订；
+prepared 的替换项仍存在时不新增退订，保留替换数据。偏好或收尾写失败时保留回执及屏障，
+当前 owner 可继续恢复；原先已有的退订不改。已有回执没有此字段时沿原恢复判定；
+仍兼容 `cancelledBeforeTrash: true` 的旧 v2 取消记录，只撤回该次新退订，不清理路径。
+
+回退到只认识 version 1 的客户端时，version 2 回执会被拒绝读取，文件及共享屏障仍保留；
+须前滚到支持 version 2 的客户端完成恢复，不降精度改写为旧格式。行为证据见
+`skillhub/__tests__/installService.test.ts` 的落盘／重启恢复矩阵和
+`registryReconciliation.test.ts` 的真实 rename／recreate 回归。
 
 ## Telegram 群准入记录
 

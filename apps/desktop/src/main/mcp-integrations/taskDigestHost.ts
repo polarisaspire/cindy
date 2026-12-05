@@ -426,6 +426,8 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
           sessionId?: unknown;
           isTurnRunning?: unknown;
           activityPhase?: unknown;
+          activityStartedAtMs?: unknown;
+          activityLastActivityAtMs?: unknown;
           worktreeProvisioningStatus?: unknown;
           worktreeProvisioningStartedAt?: unknown;
           worktreeProvisioningError?: unknown;
@@ -453,7 +455,13 @@ export function createDesktopTaskDigestDeps(host: DesktopTaskDigestHost): TaskDi
                 : 'Worktree creation failed',
           };
         }
-        return { phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle' };
+        const startedAtMs = num(row.activityStartedAtMs);
+        const lastActivityAtMs = num(row.activityLastActivityAtMs);
+        return {
+          phase: typeof row.activityPhase === 'string' ? row.activityPhase : row.isTurnRunning === true ? 'running' : 'idle',
+          ...(startedAtMs !== null ? { startedAtMs } : {}),
+          ...(lastActivityAtMs !== null ? { lastActivityAtMs } : {}),
+        };
       },
       readError: async (deviceId, sessionId, activity, facts) => {
         if (activity?.provisioningError) return activity.provisioningError;

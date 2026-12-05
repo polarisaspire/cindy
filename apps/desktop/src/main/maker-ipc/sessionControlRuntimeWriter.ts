@@ -42,12 +42,13 @@ export function createKeepSessionTaskChoice({
     changesRoute: boolean;
     preserveModelGroupBinding?: boolean;
     changesEffort?: boolean;
+    effort?: string;
   }): Promise<void> => {
     if (choice.changesRoute) {
       onExplicitRouteSelected?.(sessionId);
       if (!choice.preserveModelGroupBinding) unbindModelGroupSession(sessionId);
     } else if (choice.changesEffort) {
-      markModelGroupSessionTaskEffort(sessionId);
+      markModelGroupSessionTaskEffort(sessionId, choice.effort);
     }
     await updateScheduledPreference(sessionId, null).catch(() => false);
     await reconcileBotModelRoute.acceptTaskChoice(sessionId).catch(() => {});
@@ -99,6 +100,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           changesRoute,
           preserveModelGroupBinding,
           changesEffort: normalizedPatch.effort !== undefined,
+          ...(typeof normalizedPatch.effort === 'string' ? { effort: normalizedPatch.effort } : {}),
         });
       }
       return result;
@@ -131,11 +133,18 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           return { ...profile, providerId: providerId ?? null, effort: axes.effort, fastMode: axes.fastMode };
         },
         stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
+          // An axes-only revision of a picker choice keeps its original binding decision.
+          const previous = !changesRoute ? agentSwitchPending.get(id) : undefined;
+          const pickedKey = previous?.modelGroupPickedKey;
+          const preserveBinding = Boolean(pickedKey) || (!changesRoute && source === 'user'
+            ? previous?.preserveModelGroupBinding === true
+            : keepModelGroupBinding);
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: id, targetAgentKind: profile.agentKind, model: profile.model,
             providerId: profile.providerId, effort: profile.effort, fastMode: profile.fastMode,
             ...(profile.agentDeviceId !== undefined ? { agentDeviceId: profile.agentDeviceId } : {}),
-            ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+            ...(preserveBinding ? { preserveModelGroupBinding: true } : {}),
+            ...(pickedKey ? { modelGroupPickedKey: pickedKey } : {}),
             runtimeSource: source === 'user' ? undefined : 'agent',
             routeChangeAttribution: { by: source === 'user' ? 'user' : 'agent', reason: 'explicit' },
             assertSelectionCurrent, beforeMutation,

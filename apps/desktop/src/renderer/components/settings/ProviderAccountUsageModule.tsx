@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import type { ProviderAccountUsageError } from '../../../shared/providerAccountUsage';
 /**
  * ProviderAccountUsageModule —— API Key 计费供应商的余额/额度卡（设置 → 模型供应商详情）。
  *
@@ -19,11 +21,12 @@ import {
   getProviderAccountUsageDashboardUrlView,
   hasDeepSeekOfficialRouteView,
   isZhipuCodingPlanProviderView,
+  isBailianPersonalProviderView,
 } from '../../lib/providerAccountUsageView';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildMagpieUsageCard } from '../status/usageCardModel';
+import { buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildMagpieUsageCard } from '../status/usageCardModel';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -39,20 +42,42 @@ export function ProviderAccountUsageModule({
   const kimi = isKimiCodingProviderView(provider);
   const opencodeGo = isOpenCodeGoProviderView(provider);
   const commandCode = isCommandCodeProviderView(provider);
+  const bailian = !reader && isBailianPersonalProviderView(provider);
+  const [bailianBusy, setBailianBusy] = useState(false);
+  const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
+  async function setBailianConnection(action: 'connect' | 'disconnect') {
+    if (!provider?.id || bailianBusy) return;
+    setBailianBusy(true);
+    setBailianFailure(null);
+    try {
+      const result = await window.electronAPI.maker.setBailianQuotaConnection({ providerId: provider.id, action });
+      if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
+      usage.refresh();
+    } catch {
+      setBailianFailure('unknown');
+    } finally { setBailianBusy(false); }
+  }
   const usage = useProviderAccountUsage(
-    deepSeek || zhipu || kimi || opencodeGo || commandCode || (!reader && canReadMagpieUsage(provider)) ? provider : undefined,
+    bailian || deepSeek || zhipu || kimi || opencodeGo || commandCode || (!reader && canReadMagpieUsage(provider)) ? provider : undefined,
     undefined, null, { discoverMagpie: !reader }, reader,
   );
   const magpie = usage.result?.integration === 'magpie' && usage.result.status !== 'unsupported';
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode && !magpie) return null;
+  if (!bailian && !deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode && !magpie) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
-  const errorText =
-    usage.result?.status === 'unavailable'
-      ? t(`providerAccountUsage.${magpie ? 'magpie.' : kimi ? 'kimi.' : ''}error.${usage.result.error}`)
-      : null;
+  const errorText = bailian && bailianFailure === 'official-cli-missing'
+    ? t('providerAccountUsage.bailian.cliMissing')
+    : bailian && bailianFailure
+      ? t(`providerAccountUsage.bailian.error.${bailianFailure}`)
+      : bailian && usage.result?.status === 'unavailable'
+        ? t(`providerAccountUsage.bailian.error.${usage.result.error}`)
+        : usage.result?.status === 'unavailable'
+          ? t(`providerAccountUsage.${magpie ? 'magpie.' : kimi ? 'kimi.' : ''}error.${usage.result.error}`)
+          : null;
   const account = magpie
     ? buildMagpieUsageCard(snapshot?.kind === 'magpie-quota' ? snapshot : null, t)
+    : bailian
+    ? buildBailianPersonalUsageCard(snapshot?.kind === 'bailian-personal-quota' ? snapshot : null, t)
     : kimi
     ? buildKimiUsageCard(snapshot?.kind === 'kimi-coding-quota' ? snapshot : null, t)
     : opencodeGo
@@ -64,7 +89,7 @@ export function ProviderAccountUsageModule({
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
   // 余额来自哪个引擎的密钥：同一供应商各引擎可用不同账户，标注免得用户误读。
-  if (!magpie && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
+  if (!magpie && !bailian && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
       usage.result.agent === 'claude-code'
         ? 'Claude Code'
@@ -73,7 +98,7 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((magpie || kimi || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
+  if ((magpie || bailian || kimi || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
     account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 
@@ -86,9 +111,20 @@ export function ProviderAccountUsageModule({
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={magpie || opencodeGo || commandCode ? undefined : kimi ? t('providerAccountUsage.kimi.usage') : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        dashboardLabel={magpie || opencodeGo || commandCode ? undefined : bailian ? t('providerAccountUsage.bailian.dashboard') : kimi ? t('providerAccountUsage.kimi.usage') : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
         onOpenDashboard={!magpie && !opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
       >
+        {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
+          <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailian.note')}</p>
+          {snapshot?.kind === 'bailian-personal-quota' ? <>
+            <Button data-settings-search-action="Refresh the connected Bailian account quota" variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
+            <Button data-settings-search-action="Disconnect the Bailian account quota session" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>
+          </> : <>
+            <Button data-settings-search-action="Connect the Bailian account to read its quota" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>
+            {usage.result?.status === 'unavailable' && usage.result.error !== 'no-credentials' &&
+              <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
+          </>}
+        </div>}
         {(magpie || kimi || opencodeGo || commandCode) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
       </QuotaHoverCard>
     </div>
