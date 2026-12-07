@@ -555,7 +555,7 @@ function beginTransaction(backup: Snapshot, persistent: boolean): void {
 
 function read(file: string): string | null {
   try {
-    if (fs.statSync(file).size > 4 * 1024 * 1024) throw new Error('Nginx configuration file is too large');
+    if (fs.statSync(file, { bigint: true }).size > 4n * 1024n * 1024n) throw new Error('Nginx configuration file is too large');
     return fs.readFileSync(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -574,12 +574,12 @@ function atomicWrite(file: string, text: string | null, mode = 0o600): void {
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const temporary = `${target}.cindy-${randomUUID()}.tmp`;
   try {
-    const stat = fs.existsSync(target) ? fs.statSync(target) : null;
+    const stat = fs.existsSync(target) ? fs.statSync(target, { bigint: true }) : null;
     fs.writeFileSync(temporary, text, {
-      mode: stat ? stat.mode & 0o777 : mode,
+      mode: stat ? Number(stat.mode & 0o777n) : mode,
       flag: 'wx',
     });
-    if (stat) fs.chownSync(temporary, stat.uid, stat.gid);
+    if (stat) fs.chownSync(temporary, Number(stat.uid), Number(stat.gid));
     fs.renameSync(temporary, target);
   } finally {
     fs.rmSync(temporary, { force: true });
@@ -631,8 +631,8 @@ function discover(): NginxInstance {
     try {
       // systemd may isolate native Nginx mounts (PrivateTmp/ProtectSystem).
       // Compare the actual root and network, not the mount namespace itself.
-      const root = fs.statSync("/");
-      const processRoot = fs.statSync(`/proc/${entry}/root`);
+      const root = fs.statSync("/", { bigint: true });
+      const processRoot = fs.statSync(`/proc/${entry}/root`, { bigint: true });
       if (
         root.dev !== processRoot.dev ||
         root.ino !== processRoot.ino ||
@@ -674,7 +674,7 @@ function snapshot(files: string[], previous: Saved | null): Snapshot {
     files: [...new Set(files)].map((file) => ({
       file,
       text: read(file),
-      mode: fs.existsSync(file) ? fs.statSync(file).mode & 0o777 : 0o600,
+      mode: fs.existsSync(file) ? Number(fs.statSync(file, { bigint: true }).mode & 0o777n) : 0o600,
     })),
     expected: {} as Record<string, string>,
     accepted: {} as Record<string, string[]>,
