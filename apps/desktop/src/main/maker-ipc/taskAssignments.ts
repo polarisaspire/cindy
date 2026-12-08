@@ -8,14 +8,11 @@ export interface TaskAssignment {
   revision: string;
   updatedAt: number;
   notifications: boolean;
-  /** Durable event keys; retries use the same queue client id. No conversation content is stored. */
   delivered: string[];
 }
 export type TaskAssignments = Record<string, TaskAssignment>;
 const filename = (root: string) => path.join(root, 'task-assignments.v1.json');
 
-/** Import only durable, explicit V1 follows; do not infer assignment from chat or creation.
- * Existing V2 overrides/tombstones always win. Import never enables notifications. */
 export async function importTaskAssignments(root: string, candidates: Array<{ sessionId: string; botId: string; updatedAt: number }>, guard: () => void) {
   if (!candidates.length) return;
   const existing = await readTaskAssignments(root);
@@ -75,7 +72,6 @@ async function changeAssignments<T>(root: string, guard: () => void, change: (ta
   });
 }
 
-/** One atomic account-level relation per task. Null is an explicit release, never a fallback. */
 export async function assignTask(root: string, sessionId: string, botId: string | null,
   notifications: boolean, guard: () => void, expectedRevision?: string | null): Promise<TaskAssignment> {
   if (!sessionId || sessionId.length > 256 || sessionId.includes('::')) throw new Error('LOCAL_TASK_REQUIRED');
@@ -100,7 +96,6 @@ export async function acknowledgeTaskEvent(root: string, sessionId: string, revi
   });
 }
 
-/** An explicit relation overrides old creator/follower marks, including a release tombstone. */
 export function assignedSessionIds(botId: string, legacy: string[], assignments: TaskAssignments): string[] {
   const ids = new Set(legacy.filter(id => !Object.hasOwn(assignments, id)));
   for (const [id, row] of Object.entries(assignments)) if (row.botId === botId) ids.add(id);

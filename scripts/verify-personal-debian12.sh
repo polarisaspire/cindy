@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Runs only inside a fresh Debian 12 container; no owner data is mounted writable.
 set -euo pipefail
 source /etc/os-release
 test "$ID" = debian && test "$VERSION_ID" = 12
@@ -25,7 +24,5 @@ test -n "$installed_exe"
 test "$(printf '%s\n' "$installed_exe" | wc -l)" -eq 1
 app_dir=$(dirname "$installed_exe")
 python3 /source/scripts/check-linux-glibc.py "$app_dir"
-# Reuse the production packaged smoke: isolated userData, actual Electron,
-# SQLite migrations and schema/table reads. It never opens the owner's data.
 xvfb-run --auto-servernum node /source/apps/desktop/scripts/smoke-packaged.mjs \
   --platform=linux --arch=x64 --out-dir="$app_dir" --app-name="$(basename "$installed_exe")"

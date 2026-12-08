@@ -46,15 +46,11 @@ export function stableReleases(catalog) {
       && Number.isSafeInteger(release.id) && release.id > 0,
     `Stable release has invalid publication metadata: ${release.tag_name}`);
   }
-  // Upstream restarted at v0.1.x after v1.0.0. Version magnitude, API order
-  // (created_at), and edited timestamps cannot identify the newest publication.
-  // IDs break equal publication timestamps deterministically across API pages.
   return releases.sort((a, b) => Date.parse(b.published_at) - Date.parse(a.published_at) || b.id - a.id);
 }
 export function releaseIdentity(release, runtime) {
   requireValue(release && !release.draft && !release.prerelease && STABLE.test(release.tag_name)
     && Number.isSafeInteger(release.id), 'Not an official stable release');
-  // The commits endpoint peels annotated tags too; target_commitish may just be main.
   const commitSha = runtime.api(`repos/${UPSTREAM}/commits/${release.tag_name}`).sha;
   requireValue(SHA.test(commitSha), 'Invalid upstream tag commit');
   return { releaseId: release.id, tag: release.tag_name, commitSha };
@@ -98,7 +94,6 @@ export function successfulCI(runtime, sha) {
   const latest = runs(runtime, 'ci.yml', sha)[0];
   return latest?.status === 'completed' && latest.conclusion === 'success';
 }
-// Keep the staging/merge check above independent of this narrower publication signal.
 const RELEASE_READY_JOB = 'Windows/Linux release-ready';
 function latestMainCI(runtime, sha) {
   const result = runtime.api(
@@ -125,8 +120,6 @@ function requireReleaseReady(runtime, sha) {
   const run = latestMainCI(runtime, sha);
   const blocked = 'Exact-source Windows/Linux release-ready check has not passed; publication is blocked';
   requireValue(releaseReadyRun(run), blocked);
-  // Attempt-specific jobs are not interchangeable across reruns. An incomplete
-  // response could hide a duplicate match, so do not accept a partial listing.
   const result = runtime.api(
     `repos/${REPOSITORY}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
   );
@@ -138,7 +131,6 @@ function requireReleaseReady(runtime, sha) {
   requireValue(matches.length === 1 && job.run_id === run.id && job.run_attempt === run.run_attempt
     && job.head_sha === sha && job.head_branch === 'main'
     && job.status === 'completed' && job.conclusion === 'success', blocked);
-  // Reject a rerun or newer run that started while the job evidence was fetched.
   const current = latestMainCI(runtime, sha);
   requireValue(releaseReadyRun(current) && current.id === run.id && current.run_attempt === run.run_attempt, blocked);
 }
@@ -156,7 +148,6 @@ async function waitRun(runtime, run, deadline, previousAttempt = 0) {
 }
 async function dispatch(runtime, workflow, sha, inputs, deadline, title) {
   const before = new Set(runs(runtime, workflow, sha).map(run => run.id));
-  // A lost API response is uncertain: never automatically repeat this POST.
   runtime.api(`repos/${REPOSITORY}/actions/workflows/${workflow}/dispatches`, {
     method: 'POST', fields: { ref: 'main', ...Object.fromEntries(Object.entries(inputs).map(([key, value]) => [`inputs[${key}]`, String(value)])) },
   });
@@ -164,7 +155,6 @@ async function dispatch(runtime, workflow, sha, inputs, deadline, title) {
   for (;;) {
     const run = runs(runtime, workflow, sha).find(item => !before.has(item.id) && (!title || item.display_title === title));
     if (run) return run;
-    // Dispatch may have captured newer main. Do not build a different SHA silently.
     requireValue(runtime.api(`repos/${REPOSITORY}/git/ref/heads/main`).object.sha === sha,
       'main changed during dispatch; the expected-SHA gate will block publication. Rerun sync on the new main.');
     requireValue(runtime.now() < discoverUntil, 'Dispatched run not visible yet; inspect Actions before retrying');
@@ -181,7 +171,6 @@ async function ensureCI(runtime, sha, deadline) {
   }
   await waitRun(runtime, run, deadline, previousAttempt);
 }
-/** Called inside serialized packaging, including manual publication. */
 export function publicationGate({ sourceSha, expectedSha = '', upstreamTag = '', validateOnly = false, requestRef = '', runId = '' }, runtime) {
   requireValue(SHA.test(sourceSha), 'Invalid source SHA');
   if (expectedSha) requireValue(expectedSha === sourceSha, 'main moved: expected source SHA does not match this run');
@@ -207,8 +196,6 @@ export function publicationGate({ sourceSha, expectedSha = '', upstreamTag = '',
     requireValue(drafts.length === owned.length && owned.length <= 1,
       'An unfinished release belongs to another run or source; recover it first');
     if (owned.length) {
-      // A retry resumes its reviewed batch, even if another formal release has
-      // appeared meanwhile. Otherwise draft recovery and staging would deadlock.
       const recorded = marker(owned[0].body, 'cindy-upstream-release');
       requireValue(recorded && STABLE.test(recorded.tag), 'Draft has no recorded upstream identity');
       upstream = releaseIdentity(runtime.api(`repos/${UPSTREAM}/releases/tags/${recorded.tag}`), runtime);
@@ -226,8 +213,6 @@ export function publicationGate({ sourceSha, expectedSha = '', upstreamTag = '',
     checkRecordedIdentity(upstream, catalog);
     requireValue(sourceIncludes(runtime, sourceSha, upstream.commitSha), 'Build source does not contain the selected upstream release');
   }
-  // A reviewed personal PR may require a release on an already-shipped upstream
-  // baseline. Explicit requests deduplicate by source, never by upstream tag alone.
   return { proceed: requestRef || !upstream ? true : !sourceIncludes(runtime, latest?.sha, upstream.commitSha), upstream };
 }
 
@@ -262,8 +247,6 @@ export async function syncStableReleases(runtime, { hasSyncToken = false, readOn
   }
   runtime.git(['config', 'user.name', 'github-actions[bot]']);
   runtime.git(['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
-  // Stage official tags oldest-first. The controller reviews personal PRs next;
-  // staging must never dispatch packaging or publish anything.
   for (const identity of pending.reverse()) {
     const currentCatalog = runtime.api(`repos/${REPOSITORY}/releases?per_page=100`, { paginate: true });
     checkRecordedIdentity(identity, currentCatalog);

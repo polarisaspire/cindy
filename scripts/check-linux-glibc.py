@@ -10,7 +10,6 @@ import sys
 
 
 def required_versions(version_info):
-    # readelf's version-needs records, not version-definition records.
     needs = version_info.split("Version needs section", 1)
     if len(needs) == 1:
         return []

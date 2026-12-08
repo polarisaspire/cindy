@@ -1,8 +1,5 @@
 import { errorPayload } from "./_payload.js";
 
-/** V1 names can remain in a teammate's saved conversation after the V2 upgrade.
- * These are diagnostics only: never turn a responsibility change into a message.
- */
 export function retiredWorkbenchResult(name: string) {
   let guidance: string;
   switch (name) {

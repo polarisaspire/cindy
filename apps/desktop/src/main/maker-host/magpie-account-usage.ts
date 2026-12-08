@@ -11,22 +11,17 @@ interface Context {
   now(): number;
   read(endpoint: string, key: string, agent: AgentKind): Promise<MagpieQuotaSnapshot>;
   error(error: unknown): { code: ProviderAccountUsageError; retryAt?: number };
-  /** When true, only query routes already confirmed as Magpie (no blind probing of plain custom APIs). */
   knownOnly?: boolean;
   cacheOnly?: boolean;
-  /** Additional persisted confirmation for a specific `(agent, endpoint)` route. */
   isKnown?(agent: AgentKind, endpoint: string): boolean;
-  /** Called after a live response confirms `(agent, endpoint)` serves Magpie quota. */
   onVerified?(agent: AgentKind, endpoint: string): void;
 }
 const cache = new Map<string, { result: ProviderAccountUsageResult; verified: boolean; expiresAt: number; retryAt: number; attemptedAt: number }>();
 const pending = new Map<string, Promise<ProviderAccountUsageResult>>();
-// Opening the model groups page can preview multiple routes at once.
 const MAX_PENDING = 16;
 const MAX_CACHED = 512;
 export function resetMagpieAccountUsage(): void { cache.clear(); pending.clear(); }
 
-/** Native self-hosted gateway fallback; official integrations retain priority. */
 export async function readMagpieAccountUsage(request: ProviderAccountUsageRequest, ctx: Context): Promise<ProviderAccountUsageResult> {
   if (!canReadMagpieUsage(ctx.provider)) return { status: 'unsupported' };
   const attempted = new Set<string>();
@@ -45,7 +40,6 @@ export async function readMagpieAccountUsage(request: ProviderAccountUsageReques
     if (attempted.has(target)) continue;
     attempted.add(target);
     const current = () => ctx.current() && ctx.key(agent)?.trim() === credential;
-    // Configuration, owner and credentials all fence the cache and in-flight work.
     const identity = createHash('sha256').update(JSON.stringify([ctx.owner, ctx.provider, agent, credential])).digest('hex');
     const now = ctx.now();
     const old = cache.get(identity);

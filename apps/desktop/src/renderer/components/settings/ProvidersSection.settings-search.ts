@@ -1,7 +1,6 @@
 import { TAB_LABEL_KEY } from '@/lib/tabLabels';
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const providersSettings = defineSettings({
   connectionKeys: {
     id: 'providers.connectionKeys',
@@ -101,8 +100,6 @@ export const providersSettings = defineSettings({
     ],
     aliases: ['供应商分享', '电脑组', '供应商组', 'computer group', 'provider group', 'provider sharing', '运行于', '借用', 'run on', 'borrow'],
   },
-  // Dynamic model preferences route to their provider page; no user model IDs
-  // or unmounted drawer anchors are copied into the static search catalog.
   modelEngines: {
     id: 'providers.modelEngines',
     tab: 'providers',
@@ -223,7 +220,6 @@ export const providersSettings = defineSettings({
     titleKey: 'settings.providers.plugin.title',
     descriptionKey: 'settings.providers.plugin.note',
     sectionKey: 'settings.tabs.providers',
-    // 其他电脑开放的插件引擎也列在这一页(OwnRemotePluginEngines)，行的悬停提示是「引擎 · 电脑名」。
     keywordKeys: [
       'settings.providers.remote.rowLabel',
       'settings.providers.models.advanced.defaultEffort',

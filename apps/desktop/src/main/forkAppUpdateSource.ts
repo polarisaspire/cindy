@@ -1,8 +1,6 @@
 import { net } from 'electron';
 import type { Manifest, PlatformAsset } from './manifestService';
 
-// Vite replaces this full expression in packaged main. Runtime environment
-// variables cannot redirect an installed application's update trust root.
 const repository = process.env.CINDY_FORK_UPDATE_REPOSITORY ?? '';
 const REPOSITORY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export function getForkUpdateRepository(): string { return repository; }
@@ -20,7 +18,6 @@ function isAsset(value: unknown, extension: string, version: string): value is P
     && Number.isSafeInteger(asset.size) && asset.size > 0;
 }
 
-/** Validate every app entry, including a manifest supplied by startup checks. */
 export function isForkAppManifest(value: unknown, expectedRepository = repository, platformKey = `${process.platform}-${process.arch}`): value is Manifest {
   if (!value || typeof value !== 'object') return false;
   const data = value as { forkRepository?: unknown; platformKey?: unknown; sourceCommit?: unknown; app?: Manifest['app'] };
@@ -34,7 +31,6 @@ export function isForkAppManifest(value: unknown, expectedRepository = repositor
     && (data.app.installer === undefined || isAsset(data.app.installer, platformKey === 'linux-x64' ? 'deb' : 'exe', data.app.version));
 }
 
-/** App-only metadata; never feeds the official engine cache or its observers. */
 export async function fetchForkAppManifest(
   expectedRepository = repository,
   platformKey = `${process.platform}-${process.arch}`,

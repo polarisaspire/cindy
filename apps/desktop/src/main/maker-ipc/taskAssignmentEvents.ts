@@ -24,7 +24,6 @@ export interface AssignmentEventPorts {
   assertCurrent(): void;
 }
 
-/** Observe state edges, not transcript content. No polling, auto-approval or source task execution. */
 export function createTaskAssignmentEvents(ports: AssignmentEventPorts) {
   const chains = new Map<string, Promise<void>>();
   const process = async (snapshot: AssignmentSnapshot, skipRecipient?: string) => {

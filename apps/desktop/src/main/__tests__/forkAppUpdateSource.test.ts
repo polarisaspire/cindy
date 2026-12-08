@@ -5,11 +5,6 @@ import { fetchForkAppManifest } from '../forkAppUpdateSource';
 const request = vi.hoisted(() => vi.fn());
 vi.mock('electron', () => ({ net: { request } }));
 
-// Production fetch entry, unit: the fork design requires a separate, bounded
-// app feed. Existing official manifest tests do not cover repository/platform
-// identity or personal release paths. Minimum failure: an official manifest.
-// Single module load; all HTTP responses are in-memory and timers are owned here.
-// Standalone measured Vitest wall time: 1.21 s (2026-11-04).
 const repository = 'polarisaspire/cindy';
 function manifest() {
   return { forkRepository: repository, sourceCommit: 'a'.repeat(40), platformKey: 'win32-x64',
@@ -42,7 +37,6 @@ describe('fork application manifest', () => {
     expect(await fetchForkAppManifest(repository, 'linux-x64')).toEqual(value);
     expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/latest\/download\/manifest-linux-x64\.json/));
   });
-  // Regression: 1.0.6 only allowed numeric personal tags, rejecting canonical v tags.
   it.each(['v1.0.3', 'v1.0.4'])('binds canonical asset tags to the advertised version (%s)', async tag => {
     const value = manifest();
     value.app.hotfix.file = `${tag}/cindy-1.0.3-hotfix.zip`;

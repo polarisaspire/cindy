@@ -1,8 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
-// Host adapter regression: a reported takeover must belong to the actual caller/account and an
-// active ordinary task. Pure store/MCP tests cannot detect identity or authority wiring errors.
-// Unit: injected DB answers, no real profile/database/notification delivery.
 const h = vi.hoisted(() => ({ owner: 'owner', authorized: true, responses: [] as unknown[][],
   rows: {} as Record<string, any>, write: vi.fn(), caller: vi.fn(), notify: vi.fn(), handoff: vi.fn(), guard: vi.fn() }));
 const db = vi.hoisted(() => ({ drizzle: { select: vi.fn() } }));

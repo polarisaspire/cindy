@@ -4,7 +4,6 @@ import type { ProjectScheduleConfig } from '../scheduler-host/project-automation
 export const FOLLOW_UP_CONFIG_ID = 'teammate-local-task-follow-up';
 export const FOLLOW_UP_INTERVAL_MINUTES = 10;
 
-/** An ordinary project automation; no second scheduler, task watcher or private permission mode. */
 export function followUpConfig(
   canonicalSessionId: string,
   model: Partial<ProjectScheduleConfig>,
@@ -43,7 +42,6 @@ export interface FollowUpServiceDeps {
   assertCurrent(): Promise<void>;
 }
 
-/** Caller serializes changes account-wide; each mutation is guarded again after asynchronous reads. */
 export async function configureFollowUp(deps: FollowUpServiceDeps, enabled?: boolean) {
   await deps.assertCurrent();
   let schedules = await deps.list();

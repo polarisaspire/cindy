@@ -19,13 +19,9 @@ let epoch = 0;
 type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
 const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
-// Users whose last disk write failed; the next update retries it even when unchanged.
 const unsaved = new Set<string>();
 const listeners = new Set<() => void>();
 let revision = 0;
-// Immutable normalized row objects retain their serialized length in a WeakMap (one number per row)
-// so repeat writes with large untouched collections (e.g. plugins with inline base64 icons) never
-// re-serialize megabytes on the JS thread just to enforce the 256 KiB AsyncStorage budget.
 const rowJsonLengthCache = new WeakMap<object, number>();
 export const subscribeRemoteResourceCache = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const remoteResourceCacheRevision = () => revision;
@@ -159,7 +155,6 @@ function jsonValuesEqual(left: unknown, right: unknown): boolean {
   return leftCount === rightCount;
 }
 
-/** Cache only portable display/link fields; availability is always live. */
 function normalize(raw: unknown): Snapshot {
   const out = empty();
   if (!raw || typeof raw !== 'object') return out;
@@ -179,8 +174,6 @@ function normalize(raw: unknown): Snapshot {
   if (value.readSequences && typeof value.readSequences === 'object') for (const [key, sequence] of Object.entries(value.readSequences).slice(-MAX_READ_ENTRIES)) {
     if (key.length <= 600 && validSequence(sequence)) out.readSequences![key] = sequence;
   }
-  // Direct server rows have no device host. Keep their display mirror separate from
-  // legacy computer rows; neither cached membership nor presence grants access.
   if (value.chatRosters && typeof value.chatRosters === 'object') for (const realm of ['cn', 'global']) {
     const roster = normalizeChatRoster(value.chatRosters[realm]);
     if (roster) (out.chatRosters ??= {})[realm] = roster;
@@ -195,18 +188,15 @@ async function readSnapshot(userId: string): Promise<Snapshot> {
   const expected = epoch;
   const raw = await AsyncStorage.getItem(PREFIX + userId).catch(() => null);
   let value = empty();
-  try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { /* cache miss */ }
+  try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { }
   if (epoch !== expected) return empty();
   if (!snapshots.has(userId)) {
     snapshots.set(userId, value);
-    // Rows read before the disk answered (e.g. task follow marks) must see the restored roster.
     if (raw) emit();
   }
   return snapshots.get(userId)!;
 }
 
-// Peer mirrors belong to a route. Official cloud chat remains account-owned.
-// Legacy account-only peer rows have no attributable route and are not restored.
 const peerCacheKey = (userId: string) => userId ? JSON.stringify([userId, getSelfHostedRelayDataKey()]) : '';
 function withPeerSnapshot(account: Snapshot | undefined, peer: Snapshot | undefined): Snapshot {
   const cloudMarkers = <T,>(values: Record<string, T> = {}) => Object.fromEntries(Object.entries(values).filter(([key]) => {
@@ -221,7 +211,6 @@ export async function readRemoteResourceSnapshot(userId: string): Promise<Snapsh
   const [account, peer] = await Promise.all([readSnapshot(userId), readSnapshot(peerCacheKey(userId))]);
   return withPeerSnapshot(account, expected === getSelfHostedRelayRouteGeneration() ? peer : undefined);
 }
-/** Reopening a page paints saved rows only from its current route. */
 export const peekRemoteResourceSnapshot = (userId: string): Snapshot | undefined => {
   const account = snapshots.get(userId), peer = snapshots.get(peerCacheKey(userId));
   return account || peer ? withPeerSnapshot(account, peer) : undefined;
@@ -240,7 +229,6 @@ export const cacheCloudHome = (userId: string, realm: string, value: CachedCloud
   return true;
 });
 
-/** Independent metadata reads merge inside the serialized cache update. */
 export const patchCachedCloudHome = (userId: string, realm: string,
   patch: Pick<CachedCloudHome, 'cindyIds'> & Partial<Pick<CachedCloudHome, 'deviceNames'>>,
   current: () => boolean,
@@ -275,12 +263,7 @@ function estimateRowChars(row: HostedRemoteCollectionItem): number {
   return estimate;
 }
 
-/**
- * Serialize a bounded disposable disk mirror without mutating live rows and without
- * `JSON.stringify` -> `JSON.parse` -> `JSON.stringify` round-tripping megabyte snapshots.
- */
 function serializeDiskSnapshot(snapshot: Snapshot): string {
-  // The group list paints at most five avatars; full membership comes from opening it.
   let diskChatRosters: Record<string, ChatRoster> | undefined;
   if (snapshot.chatRosters) {
     diskChatRosters = {};
@@ -300,7 +283,6 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     ? { ...snapshot, chatRosters: diskChatRosters }
     : snapshot;
 
-  // Fast path: snapshots comfortably below the budget serialize in one pass.
   let estimatedChars = 128 + snapshot.home.length * 160
     + Object.keys(snapshot.read).length * 48
     + Object.keys(snapshot.readSequences ?? {}).length * 56;
@@ -316,8 +298,6 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     if (fast.length <= MAX_CHARS) return fast;
   }
 
-  // Oversized path: measure lightweight shell + exact per-row lengths (WeakMap-cached) and
-  // evict oldest-reply rows BEFORE serializing, avoiding multi-MB stringify/parse churn.
   const emptyItems: Record<string, HostedRemoteCollectionItem[]> = {};
   for (const id of Object.keys(snapshot.items)) emptyItems[id] = [];
   const emptyChatRosters: Record<string, ChatRoster> | undefined = diskChatRosters
@@ -388,8 +368,6 @@ function serializeDiskSnapshot(snapshot: Snapshot): string {
     totalLen = out.length;
   }
 
-  // Pathological metadata alone can exhaust the budget too. Retain newer markers
-  // before older ones, on shallow copies so live state stays intact.
   let remaining = totalLen - MAX_CHARS;
   const trimmedRead = { ...snapshot.read };
   const trimmedSequences = snapshot.readSequences ? { ...snapshot.readSequences } : undefined;
@@ -439,7 +417,6 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       if (valid.length === 0) continue;
       const expected = valid[0].expected;
       const snapshot = await readSnapshot(userId);
-      // Coalesce any additional mutations that arrived while disk hydration was in flight.
       while (queue.pending.length > 0 && queue.pending[0].expected === expected) {
         valid.push(queue.pending.shift()!);
       }
@@ -451,8 +428,6 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       for (const item of valid) {
         if (item.change(snapshot)) changed = true;
       }
-      // An unchanged cache must stay silent: subscribers re-render on every emit, and an
-      // open companion chat re-acknowledges its read position on render (a JS render loop).
       if (changed || unsaved.has(userId)) {
         if (changed) emit();
         const saved = await AsyncStorage.setItem(PREFIX + userId, serializeDiskSnapshot(snapshot)).then(() => true, () => false);
@@ -537,7 +512,6 @@ export const cacheRemoteResourceItems = (userId: string, collectionId: string, i
         changed = true;
       }
     }
-    // The computer's own read position (read there or on another device) moves this one forward.
     const hostRead = row.item.display.lastReadAt;
     if (typeof hostRead === 'number' && Number.isFinite(hostRead) && hostRead >= 0 && hostRead > (s.read[key] ?? 0)) {
       s.read[key] = hostRead;
@@ -573,7 +547,6 @@ export const markRemoteResourceRead = (userId: string, deviceId: string, resourc
   }
   return changed;
 });
-/** Undefined until this account's snapshot has been restored. */
 export function peekRemoteResourceReadAt(userId: string, deviceId: string, resourceId: string): number | null | undefined {
   const snapshot = snapshots.get(deviceId ? peerCacheKey(userId) : userId);
   return snapshot && (snapshot.read[remoteResourceReadKey(deviceId, resourceId)] ?? null);
@@ -589,7 +562,6 @@ export function isRemoteResourceUnread(userId: string, deviceId: string, resourc
   const read = snapshot?.read[key];
   return at !== undefined && read !== undefined && at > read;
 }
-/** Name the cached Bot whose conversation link is this task. Presentation only; access stays live. */
 export function cachedBotIdForSession(userId: string, collectionId: string, deviceId: string, sessionId: string): string {
   const row = snapshots.get(peerCacheKey(userId))?.items[collectionId]?.find(({ host, item }) => host.deviceId === deviceId
     && item.ref.kind === 'bot' && item.links.some(({ rel, target }) => rel === 'conversation'
@@ -598,10 +570,6 @@ export function cachedBotIdForSession(userId: string, collectionId: string, devi
 }
 const NO_FOLLOWERS: readonly HostedRemoteCollectionItem[] = [];
 let followIndex: { userId: string; revision: number; byTask: Map<string, HostedRemoteCollectionItem[]> } | null = null;
-/**
- * Teammates whose roster row follows this task (link rel `following`), by name, as the desktop
- * sidebar mark orders them. Same computer only; presentation only, never authorization.
- */
 export function cachedTaskFollowers(userId: string, deviceId: string, sessionId: string): readonly HostedRemoteCollectionItem[] {
   if (!userId || !deviceId) return NO_FOLLOWERS;
   const scope = peerCacheKey(userId);
@@ -621,7 +589,6 @@ export function cachedTaskFollowers(userId: string, deviceId: string, sessionId:
   }
   return followIndex.byTask.get(JSON.stringify([deviceId, sessionId])) ?? NO_FOLLOWERS;
 }
-/** A cached roster row for display (name/avatar) only; never an authorization or availability signal. */
 export function cachedBotItem(userId: string, collectionId: string, deviceId: string, botId: string) {
   return snapshots.get(peerCacheKey(userId))?.items[collectionId]?.find(({ host, item }) => host.deviceId === deviceId
     && item.ref.kind === 'bot' && item.ref.id === botId)?.item ?? null;
@@ -633,7 +600,6 @@ export async function clearRemoteResourceCache(): Promise<void> {
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX))).catch(() => undefined);
 }
 
-/** Drop only this account's display/unread mirror after a confirmed personal removal. */
 export const forgetRemoteResource = async (userId: string, resourceId: string) => {
   const remove = (s: Snapshot): boolean => {
     let changed = false;
@@ -657,7 +623,7 @@ export const forgetRemoteResource = async (userId: string, resourceId: string) =
           delete map[key];
           changed = true;
         }
-      } catch { /* legacy cache key */ }
+      } catch { }
     }
     return changed;
   };

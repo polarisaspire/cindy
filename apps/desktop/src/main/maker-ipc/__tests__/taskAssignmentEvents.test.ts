@@ -3,8 +3,6 @@ import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activi
 import { createTaskAssignmentEvents, type AssignmentEventPorts, assignmentSnapshot } from '../taskAssignmentEvents.js';
 import type { TaskAssignment } from '../taskAssignments.js';
 
-// Production event consumer: missing V2 notification link; creator/store tests cannot verify
-// state transitions, late release or repeat delivery. Unit, injected ports, no real sleeps.
 const event: SessionActivitySnapshot = { sessionId: 'task', phase: 'completed', startedAtMs: 20,
   lastActivityAtMs: 40, currentActionSummary: null, attention: true, workflow: null,
   turnGeneration: 1, gracefulStopState: 'none', source: 'live', recordStatus: 'active' };

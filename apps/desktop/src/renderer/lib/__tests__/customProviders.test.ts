@@ -48,7 +48,6 @@ describe('saved Hinoki refresh batch', () => {
       if (key === customProviderSecretStorageKey(provider.id, 'pi')) await keyGate;
       return 'fake-hinoki-key';
     });
-    // Synthetic provenance-marker response, not a claimed Hinoki API payload.
     const transport = vi.fn(async () => new Response(JSON.stringify({ data: [{
       id: 'future-model', owned_by: 'fake-source', magpie_label: 'Model · fake-source',
     }] })));
@@ -73,7 +72,6 @@ describe('saved Hinoki refresh batch', () => {
     }
     expect(snapshots.size).toBe(3);
     expect(results[0].result.models).not.toBe(results[1].result.models);
-    // A later user refresh is a fresh read, not a completed response cache.
     await fetchCustomProviderModelsForRefresh(provider, config);
     expect(transport).toHaveBeenCalledTimes(2);
   });
@@ -762,9 +760,6 @@ describe('providerViewToCustomProviderConfig', () => {
 });
 
 describe('syncDiscoveredCustomProviderModels', () => {
-  // Regression: Magpie removed models stayed selectable after a successful refresh.
-  // Existing cases only covered additions. Unit: a saved stale ID plus a complete
-  // response (including []) must produce exactly the returned membership.
   it.each([false, true])('synchronizes successful discovery (empty=%s)', empty => {
     const existing = [
       { id: 'stale', name: 'Old model' },
@@ -830,7 +825,6 @@ describe('syncDiscoveredCustomProviderModels', () => {
         discoveredMetadata: { name: 'Big', contextWindow: 1_000_000 },
       },
       { id: 'plain', name: 'Plain', discoveredMetadata: { name: 'Plain' } },
-      // 非法值不落盘,回落保守默认
       { id: 'bogus', name: 'Bogus', discoveredMetadata: { name: 'Bogus' } },
     ]);
   });

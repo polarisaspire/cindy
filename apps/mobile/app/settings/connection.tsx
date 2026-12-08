@@ -22,17 +22,14 @@ import { ActionInfoRow, InfoRow, SettingsGroup } from '@/session/SettingsGroupRo
 import { useSettingsDeviceDirectory } from '@/session/settingsDeviceDirectory';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 
-/** 连接：中转服务、Agent-Net 与这台手机在电脑授权列表里的名称。 */
 export default function ConnectionSettingsScreen() {
   const { t } = useTranslation();
   const router = useRouter();
   const push = useGuardedPush();
   const auth = useAuth();
   const { status, connectionIssue } = useDeviceLink();
-  // 中转服务:官方中转或自建中转。
   const selfHostedRelay = useSelfHostedRelay();
   const savedRelay = useSavedSelfHostedRelay();
-  // 同账号电脑正在用的中转:不用链接,点一下确认就加入(§5.4)。
   const accountRelays = useRelayAccountOffers().filter((offer) => offer.relayId !== selfHostedRelay?.relayId);
   const [relaySwitching, setRelaySwitching] = useState(false);
   const [relayMessage, setRelayMessage] = useState<string | null>(null);
@@ -53,11 +50,9 @@ export default function ConnectionSettingsScreen() {
       userId: auth.user?.id,
       userName: auth.user?.name,
     }).sections.find((section) => section.id === 'about'),
-    // t 依赖:buildMobileSettingsOverview 内部走 i18n.t,语言切换时重建展示模型。
     [auth.deviceId, auth.user?.email, auth.user?.id, auth.user?.name, deviceName, status, t],
   );
 
-  // 切换线路保留成员资格；只有下面的明确退出才删除凭证。
   const switchToOfficialRelay = useCallback(async () => {
     if (relaySwitching) return;
     setRelaySwitching(true);
@@ -159,9 +154,6 @@ export default function ConnectionSettingsScreen() {
     );
   }, [relaySwitching, router, selfHostedRelay, t]);
 
-  // 自建中转下:被用户移出 / 中转停用(4410)或中转凭证被拒(401),以及本机凭证缺失,
-  // 都要在这里给出原因,并配「切回官方中转」。
-  // 只走 V2 的网络(别人分享来的中转)本来就没有旧版凭证。
   const relayIssueMessage = !selfHostedRelay
     ? null
     : selfHostedRelay.credential === null && !selfHostedRelay.agentNetOnly
@@ -172,8 +164,6 @@ export default function ConnectionSettingsScreen() {
 
   return (
     <SettingsSubpage testID="settings.connection" title={t('settings.connection.title')}>
-      {/* 中转服务:当前走官方中转还是自建中转;自建时提供「切回官方中转」。
-          同账号电脑正在用的中转列在这里,点一下确认就加入;别人分享的中转用相机扫码打开加入页,这里不放扫码入口。 */}
       <SettingsGroup
         footer={selfHostedRelay?.shared
           ? t('relay.settings.sharedHint', { address: selfHostedRelay.baseUrl })
@@ -249,7 +239,6 @@ export default function ConnectionSettingsScreen() {
 
       <AgentNetSettingsGroup deviceName={deviceName} />
 
-      {/* 关于这台手机:名称显示在电脑的授权列表中,可在二级页修改。 */}
       {aboutSection ? (
         <SettingsGroup footer={aboutSection.footer} title={aboutSection.title}>
           {aboutSection.rows.map((row) => (
