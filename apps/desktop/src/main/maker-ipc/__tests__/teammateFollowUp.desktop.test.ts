@@ -1,5 +1,3 @@
-/** Host boundary regression: the caller, account and local model must survive asynchronous
- * reads before an ordinary project automation is written. No real profiles, network or DB. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { FOLLOW_UP_CONFIG_ID } from '../teammateFollowUp.js';

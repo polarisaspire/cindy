@@ -1,9 +1,3 @@
-// Production entry: preparePersonalRelease stages publishable update feeds and assets.
-// Rule: fork updates must publish only a complete, verified Windows/Linux pair;
-// existing package-args tests do not exercise the release boundary.
-// Minimal failures: one missing platform, a corrupt asset, or mismatched source.
-// Tier: unit, tiny synthetic files in an isolated temporary directory; no network.
-// Standalone measured test-runner wall time: 0.94 seconds (Windows, 2026-11-04).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -13,9 +7,6 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { preparePersonalRelease, shouldAdvancePersonalRelease, publishPersonalRelease, prepareReleaseNotes, planPersonalRelease } from '../personal-desktop-release.mjs';
 
-// Regression: validation/cancelled runs consumed run_number and skipped 1.0.8–10.
-// Unit tier, real planner entry with only the GitHub catalog boundary injected.
-// Observable outcomes: next version, stable rerun identity, or a blocking error.
 test('validation runs keep the next version until another stable release is published', () => {
   const catalog = [
     { tag_name: 'v1.0.7', draft: false, prerelease: false },
@@ -117,10 +108,6 @@ test('reruns and older builds cannot replace a newer update pointer', () => {
   assert.throws(() => shouldAdvancePersonalRelease('invalid', '1.0.3'));
 });
 
-// Production publisher with an in-memory GitHub boundary. Regression: publishing
-// v tags must keep 1.0.6's numeric paths usable and must not promote partial builds.
-// Existing staging tests cannot observe Latest, notes, retry or mirror behavior.
-// Minimal failure: v1.0.3 + an old personal-123456 feed; tier: unit, no network.
 async function publisherFixture(t, { state = 'complete', failMirror = false, published = false } = {}) {
   const { options } = await fixture(t);
   await preparePersonalRelease(options);
@@ -144,7 +131,6 @@ async function publisherFixture(t, { state = 'complete', failMirror = false, pub
     originalAssets.set('release-notes.json', Buffer.from(JSON.stringify({ version: '1.0.3' })));
     originalAssets.set('release-notes-index.json', Buffer.from('["1.0.3"]'));
     releases.set('v1.0.3', { tagName: 'v1.0.3', isDraft: false, targetCommitish: options.commitSha, files: new Map(originalAssets) });
-    // Rebuilding changes local bytes. A retry must use the originally published archive.
     await fs.appendFile(path.join(options.outputDir, 'cindy-1.0.3-hotfix.zip'), 'different rebuild');
   }
   let latest;
@@ -270,9 +256,6 @@ test('a fresh fork publishes only the versioned release without creating a feed 
   assert.equal(f.latest(), 'v1.0.3');
 });
 
-// Regression: GitHub generate-notes returns PR titles without Chinese narration
-// and does not prove upstream code is incorporated. Production notes must compare
-// commit ancestry and use authored Chinese content. Unit, injected Git/GitHub.
 for (const failure of [null, 'missing-chinese', 'shallow-history', 'unrelated-previous']) {
   test(`Chinese notes include only newly incorporated upstream versions (${failure ?? 'success'})`, () => {
     const base = 'b'.repeat(40), head = 'a'.repeat(40), added = 'c'.repeat(40), old = 'd'.repeat(40), future = 'e'.repeat(40);
@@ -314,8 +297,6 @@ for (const failure of [null, 'missing-chinese', 'shallow-history', 'unrelated-pr
 
 
 
-// Synchronization identity must survive draft recovery so a moved official tag
-// cannot masquerade as the previously processed release. Unit, same publisher.
 test('automatic publication records the verified official release identity', async t => {
   const f = await publisherFixture(t);
   const upstream = { releaseId: 126, tag: 'v0.1.126', commitSha: 'c'.repeat(40) };
@@ -327,7 +308,6 @@ test('automatic publication records the verified official release identity', asy
 });
 
 
-// A later main commit or failed CI during uploads must not advance update feeds.
 test('source invalidated during asset upload stops before mutable pointers or Latest', async t => {
   const f = await publisherFixture(t);
   await assert.rejects(publishPersonalRelease(f.options.outputDir, f.options.repository, f.options.runId, f.options.commitSha,

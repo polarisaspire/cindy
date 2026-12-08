@@ -27,7 +27,6 @@ async function digestFile(file) {
   return { sha256: hash.digest('hex'), size };
 }
 
-/** Only a verified pair can produce update pointers. Never publish partial builds. */
 export async function preparePersonalRelease({ inputDir, outputDir, repository, version, runId, commitSha }) {
   requireValue(/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository), 'Invalid fork repository');
   requireValue(/^[1-9]\d*$/.test(String(runId)), 'Invalid release run ID');
@@ -62,7 +61,6 @@ export async function preparePersonalRelease({ inputDir, outputDir, repository, 
     manifests.push({ forkRepository: repository, sourceCommit: commitSha, platformKey, app });
     assets.push({ source: path.join(dir, 'build-info.json'), name: `build-info-${platformKey}.json` });
   }
-  // A fresh destination prevents a failed rerun from leaving an older, misleading pointer.
   await fs.mkdir(outputDir, { recursive: false });
   for (const asset of assets) await fs.copyFile(asset.source, path.join(outputDir, asset.name));
   for (const manifest of manifests) {
@@ -85,9 +83,6 @@ function releaseInfo(repository, tag, github) {
   return text === null ? null : JSON.parse(text);
 }
 
-/** Validation does not reserve a number. A rerun resumes its original release,
- * including a draft left by an interrupted upload, rather than releasing twice.
- * The workflow serializes planning through publication across all branches. */
 export function planPersonalRelease(repository, runId, commitSha, github = gh) {
   requireValue(/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repository), 'Invalid fork repository');
   requireValue(/^[1-9]\d*$/.test(String(runId)) && /^[a-f0-9]{40}$/.test(commitSha), 'Invalid release run identity');
@@ -119,15 +114,12 @@ export function planPersonalRelease(repository, runId, commitSha, github = gh) {
 
 function runGit(args) {
   const result = spawnSync('git', args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
-  // With a complete checkout, unknown upstream SHAs are not part of this build.
   if (args[0] === 'merge-base' && [0, 1].includes(result.status)) return result.status === 0;
   if (args[0] === 'merge-base' && result.status === 128 && /(?:Not a valid commit name|not a valid object name|bad object)/i.test(result.stderr)) return false;
   requireValue(result.status === 0 && !result.error, `Release history unavailable: ${result.error?.message ?? result.stderr}`);
   return result.stdout.trim();
 }
 
-// Only changes reachable in this build and absent from the previous release are
-// advertised. Dates and version ordering do not prove that code was merged.
 export function prepareReleaseNotes(repository, version, commitSha, previousTag, github = gh, git = runGit) {
   requireValue(git(['rev-parse', '--is-shallow-repository']) === 'false', 'Release notes require complete source history');
   const base = previousTag ? git(['rev-parse', '--verify', `${previousTag}^{commit}`]) : null;
@@ -148,8 +140,6 @@ export function prepareReleaseNotes(repository, version, commitSha, previousTag,
   };
   const previous = new Map(readPersonal(base).map(entry => [entry.id, entry]));
   const personal = readPersonal(commitSha).filter(entry => JSON.stringify(entry) !== JSON.stringify(previous.get(entry.id)));
-  // Project each page before printing so installer asset inventories do not bloat
-  // the response. tojson emits one compact JSON record per line across all pages.
   const catalog = github(['api', '--paginate', 'repos/makecindy/cindy/releases?per_page=100',
     '--jq', '.[] | {tag_name,target_commitish,body,html_url,draft,prerelease} | tojson']);
   const releases = catalog.trim().split('\n').filter(Boolean).flatMap(line => JSON.parse(line));
@@ -161,13 +151,11 @@ export function prepareReleaseNotes(repository, version, commitSha, previousTag,
       : JSON.parse(github(['api', `repos/makecindy/cindy/commits/${release.tag_name}`, '--jq', '{sha}'])).sha;
     requireValue(/^[a-f0-9]{40}$/.test(sha), 'Invalid upstream release source');
     if (!git(['merge-base', '--is-ancestor', sha, commitSha]) || (base && git(['merge-base', '--is-ancestor', sha, base]))) continue;
-    // Keep the actual Chinese feature narrative, without the PR inventory,
-    // installer metadata or unrelated mobile package/version declarations.
     const chinese = release.body?.match(/(?:^|\n)## 更新说明\s*\n([\s\S]*?)(?=\n## |\n---|$)/)?.[1]?.trim();
     requireValue(chinese && /[\u4e00-\u9fff]/.test(chinese), `Missing Chinese upstream notes: ${release.tag_name}`);
     seen.add(release.tag_name);
     upstream.push({ tag: release.tag_name, text: chinese, url: `https://github.com/makecindy/cindy/releases/tag/${release.tag_name}` });
-    if (!base) break; // First publication includes the newest incorporated upstream baseline.
+    if (!base) break;
   }
   const topics = personal.map(({ id, title, text }) => ({ id, title, text }));
   for (const release of upstream.reverse()) {
@@ -188,9 +176,6 @@ export function prepareReleaseNotes(repository, version, commitSha, previousTag,
     upstreamReleases: upstream.map(({ tag, url }) => ({ tag, url })) } };
 }
 
-/** 1.0.6 only accepts personal-<digits> paths. Add new filenames to its existing
- * release, without replacing any published archive or creating another feed release.
- * Keep this mirror for old installations; new clients read releases/latest instead. */
 async function publishLegacyPointers(outputDir, repository, manifests, legacyTag, github, beforePromote) {
   const release = releaseInfo(repository, legacyTag, github);
   requireValue(release && !release.isDraft, 'Legacy download release is unavailable');
@@ -218,8 +203,6 @@ async function publishLegacyPointers(outputDir, repository, manifests, legacyTag
     const { version } = manifests[0].app;
     const notes = `此入口供 Cindy 1.0.6 检查更新使用。最新正式版本：https://github.com/${repository}/releases/latest\n\n`
       + `<!-- cindy-personal-update ${JSON.stringify({ version, sourceCommit: manifests[0].sourceCommit })} -->`;
-    // Legacy archives can be large too; validate after mirroring, immediately
-    // before this mutable compatibility feed becomes visible.
     beforePromote();
     github(['release', 'edit', 'personal-latest', '--repo', repository, '--title', '1.0.6 旧版更新兼容入口', '--notes', notes]);
     github(['release', 'upload', 'personal-latest', '--repo', repository, '--clobber',
@@ -227,7 +210,6 @@ async function publishLegacyPointers(outputDir, repository, manifests, legacyTag
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 }
 
-/** GH_TOKEN exists only in this publication job. It is never written into assets. */
 export async function publishPersonalRelease(outputDir, repository, runId, commitSha, github = gh, git = runGit, upstreamRelease = null, beforePromote = () => {}) {
   if (upstreamRelease !== null) {
     requireValue(Number.isSafeInteger(upstreamRelease.releaseId) && /^v\d+\.\d+\.\d+$/.test(upstreamRelease.tag)
@@ -281,11 +263,7 @@ export async function publishPersonalRelease(outputDir, repository, runId, commi
         }
         if (!advances) requireValue(current.sourceCommit === commitSha, 'Same-version update pointer source mismatch');
       }
-      // Retry publication even when the legacy feed already advertises this version:
-      // the final canonical release promotion may have failed after the mirror upload.
     } finally { await fs.rm(snapshot, { recursive: true, force: true }); }
-    // An interrupted upload can remove both mutable pointers. Recover the original
-    // numeric release from release history, never create a replacement update feed.
     if (!legacyTag) {
       const history = JSON.parse(github(['release', 'list', '--repo', repository, '--limit', '1000', '--json', 'tagName,isDraft']));
       legacyTag = history.find(item => !item.isDraft && /^personal-[1-9][0-9]*$/.test(item.tagName))?.tagName;
@@ -311,7 +289,6 @@ export async function publishPersonalRelease(outputDir, repository, runId, commi
       '--title', tag, '--notes', notes.body]);
     release = releaseInfo(repository, tag, github);
   }
-  // Never overwrite an already published version. A retry may finish pointer publication.
   const expectedNames = (await fs.readdir(outputDir)).sort();
   if (release.isDraft) {
     requireValue(release.targetCommitish === commitSha, 'Release draft source mismatch');
@@ -321,8 +298,6 @@ export async function publishPersonalRelease(outputDir, repository, runId, commi
     const ref = JSON.parse(github(['api', `repos/${repository}/git/ref/tags/${tag}`]));
     requireValue(ref.object?.sha === commitSha && ref.object?.type === 'commit', 'Published release source mismatch');
     requireValue([...expectedNames, 'release-notes.json', 'release-notes-index.json'].every(name => release.assets.some(asset => asset.name === name)), 'Published version has missing assets');
-    // Rebuilding the same source can change archive bytes. Reuse the originally
-    // published manifests rather than pointing new digests at immutable old assets.
     const original = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-personal-original-'));
     try {
       github(['release', 'download', tag, '--repo', repository, '--dir', original, '--pattern', 'manifest-*-x64.json']);
@@ -342,11 +317,8 @@ export async function publishPersonalRelease(outputDir, repository, runId, commi
       }
     } finally { await fs.rm(original, { recursive: true, force: true }); }
   }
-  // Uploads can take time. Revalidate the reviewed source before exposing any
-  // mutable update pointer, and once more before canonical Latest promotion.
   beforePromote();
   if (legacyTag) {
-    // Use immutable originals on a retry, including their original archive bytes.
     const published = await Promise.all(pointers.map(name => fs.readFile(path.join(outputDir, name), 'utf8').then(JSON.parse)));
     const mirrorDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-legacy-archives-'));
     try {

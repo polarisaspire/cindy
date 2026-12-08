@@ -132,8 +132,6 @@ vi.mock('../arm64Translation', () => ({ isRunningUnderArm64Translation: runningT
 
 vi.mock('../manifestService', () => ({
   fetchManifest,
-  // 生产实现先读本进程架构清单再按需读 arm64 清单；测试直接用 fetchManifest 的结果，
-  // 用 nativeArmManifests 标记「来自 arm64 清单」。
   fetchAppUpdateManifest,
   getAppUpdateTargetArch: (manifest: object) => (nativeArmManifests.has(manifest) ? 'arm64' : undefined),
   getBaseUrl,
@@ -167,9 +165,6 @@ vi.mock('../downloader/index', () => ({
   },
 }));
 
-// cindy-brain/index 的真身会拖进 authManager→node-machine-id 等平台相关
-// 模块图;本套测试会伪造 process.platform,真加载会在非 Windows 上炸
-// spawnSync cmd.exe。updateService 只用 destroyAll,按需给最小假身。
 vi.mock('../cindy-brain/index', () => ({
   getGhostNodeRuntimeBroker: () => ({ destroyAll: vi.fn() }),
 }));
@@ -270,8 +265,6 @@ afterAll(() => {
   fs.rmSync(TEST_ROOT, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
 });
 beforeEach(() => {
-  // Own every startup/background timer so afterEach can cancel it before the
-  // app.getPath mock starts pointing at the next test's isolated fixture.
   vi.useFakeTimers();
   syncWindowsVersionAfterUpdate.mockClear();
   browserWindowGetAllWindows.mockReset();
@@ -370,12 +363,6 @@ afterEach(() => {
 });
 
 describe.sequential('updateService', () => {
-// Fork update design: public startup/Agent/Settings entries must never install
-// official app metadata or auto-restart a fork with an inherited idle setting.
-// The official-only suite lacks this source boundary. Minimum input: fork build
-// with autoRelaunchOnIdle=true and a newer personal manifest. Tier: unit.
-// Measured full existing suite: 7.35 s tests; new scenario: 1.13 s. Reuses the
-// existing reset fixture once, without adding a per-case module reset helper.
 describe('fork application updates', () => {
   it('isolates app downloads and requires confirmation at startup and idle boundaries', async () => {
     forkRepository.mockReturnValue('polarisaspire/cindy');
@@ -395,8 +382,6 @@ describe('fork application updates', () => {
       expect(await service.checkAppUpdateForAgent()).toMatchObject({ status: 'available', targetVersion: '1.0.3' });
       expect(await service.checkForUpdate(updateManifest('9.0.0'))).toBe('manifest_failed');
       expect(download).not.toHaveBeenCalled();
-      // An old official patch with the same future version cannot be revived
-      // when the fork feed is unavailable, even with shared application data.
       fs.mkdirSync(path.join(TEST_USER_DATA, 'updates'), { recursive: true });
       fs.writeFileSync(path.join(TEST_USER_DATA, 'updates', 'official.zip'), 'official');
       fs.writeFileSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'), JSON.stringify({ version: '1.0.3', fileName: 'official.zip', sha256: 'a'.repeat(64) }));
@@ -405,8 +390,6 @@ describe('fork application updates', () => {
       expect(download).not.toHaveBeenCalled();
       expect(await ipcHandlers.get('update-check-startup')?.()).toMatchObject({ hasUpdate: true, action: 'none', version: '1.0.3' });
       expect(download).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://github.com/polarisaspire/cindy/releases/download/personal-123/cindy-1.0.3-hotfix.zip' }));
-      // Official metadata still refreshes engine observers, but its app9.0.0
-      // must never become this fork's update target or download base.
       expect(fetchManifest).toHaveBeenCalled();
       expect(fetchAppUpdateManifest).not.toHaveBeenCalled();
       expect(service.readAutoRelaunchOnIdleForAgent()).toBe(false);
@@ -420,8 +403,6 @@ describe('fork application updates', () => {
       expect(await service.applyConfirmedAppUpdateForAgent({ expectedVersion: '1.0.3', beforeRelaunch })).toMatchObject({ errorCode: 'relaunch_cancelled' });
       expect(beforeRelaunch).toHaveBeenCalledOnce();
       expect(service.getUpdateStatus()).toBe('ready');
-      // The explicit confirmed entry must still reach the existing Windows
-      // executor; fake the child and exit so no installed application is run.
       const resourcesPath = path.join(TEST_ROOT, 'resources');
       fs.mkdirSync(resourcesPath, { recursive: true });
       fs.writeFileSync(path.join(resourcesPath, 'cindy-updater.exe'), 'updater');
@@ -478,8 +459,6 @@ describe('installation version repair scope', () => {
 
 describe('agent-facing managed app update check', () => {
   it('checks version metadata without staging a patch or arming auto-relaunch', async () => {
-    // Auto-relaunch is enabled. The normal background check gets a same-version
-    // manifest so this test isolates any patch staged by the Agent check.
     fetchManifest.mockResolvedValueOnce(updateManifest()).mockResolvedValue(updateManifest('0.0.64'));
     const service = await freshUpdateService('darwin');
     try {
@@ -562,7 +541,6 @@ describe('agent-facing managed app update check', () => {
 
   describe('confirmed Agent install', () => {
     beforeEach(() => {
-      // Keep the idle auto-relaunch out of the way; the Agent path relaunches explicitly.
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
       fetchManifest.mockResolvedValue(updateManifest());
     });
@@ -586,7 +564,6 @@ describe('agent-facing managed app update check', () => {
         expect(download).toHaveBeenCalledOnce();
         expect(order).toEqual(['before:1:0']);
         expect(spawnProcess).toHaveBeenCalledOnce();
-        // A second request while relaunching neither downloads nor spawns again.
         await expect(service.applyConfirmedAppUpdateForAgent({ beforeRelaunch }))
           .resolves.toMatchObject({ status: 'failed', errorCode: 'relaunch_in_progress' });
         expect(download).toHaveBeenCalledOnce();
@@ -629,7 +606,6 @@ describe('agent-facing managed app update check', () => {
         fs.writeFileSync(targetPath, 'update');
         return { path: targetPath, size: 123 };
       });
-      // The card showed 0.0.66, but the channel now stages 0.0.65.
       const service = await freshUpdateService('darwin');
       const beforeRelaunch = vi.fn(async () => true);
       try {
@@ -638,7 +614,6 @@ describe('agent-facing managed app update check', () => {
         ).resolves.toMatchObject({ status: 'failed', errorCode: 'version_changed' });
         expect(beforeRelaunch).not.toHaveBeenCalled();
         expect(spawnProcess).not.toHaveBeenCalled();
-        // The staged patch is kept for the built-in banner.
         expect(await service.checkAppUpdateForAgent()).toMatchObject({ status: 'ready', targetVersion: '0.0.65' });
       } finally {
         service.stopUpdateService();
@@ -658,7 +633,6 @@ describe('agent-facing managed app update check', () => {
       try {
         const staging = service.checkForUpdate();
         await vi.waitFor(() => { expect(download).toHaveBeenCalledOnce(); });
-        // The channel moves on mid-download; the in-flight download is still 0.0.65.
         fetchManifest.mockResolvedValue(updateManifest('0.0.66'));
         await expect(service.checkAppUpdateForAgent()).resolves.toMatchObject({
           status: 'downloading', targetVersion: '0.0.65',
@@ -731,7 +705,6 @@ describe('agent-facing managed app update check', () => {
     });
 
     it('does not claim a relaunch that is already under way', async () => {
-      // Idle auto-install is on and starts applying 0.0.65 as soon as it is staged.
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
       download.mockImplementation(async ({ targetPath }: { targetPath: string }) => {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -773,7 +746,6 @@ describe('agent-facing managed app update check', () => {
         const result = await service.applyConfirmedAppUpdateForAgent({
           expectedVersion: '0.0.65',
           beforeRelaunch: async () => {
-            // A background poll starts downloading 0.0.66 over the staged 0.0.65.
             void service.checkForUpdate(updateManifest('0.0.66'));
             await vi.waitFor(() => { expect(download).toHaveBeenCalledTimes(2); });
             return true;
@@ -841,8 +813,6 @@ describe('binary version checks after an applied update', () => {
     });
   });
 
-  // Unit: callers reaching the production IPC handlers cannot prepare or
-  // relaunch Desktop's engines while it is attached to a Host.
   it('refuses both backends for desktop harness updates in Host client mode', async () => {
     const service = await freshUpdateService('darwin');
     service.initUpdateService({ hostClientMode: true });
@@ -856,8 +826,6 @@ describe('binary version checks after an applied update', () => {
     } finally { service.stopUpdateService(); }
   });
 
-  // New local preparation IPC: deferred/failed binary downloads must leave a
-  // staged application patch ready and must not restart Cindy. Tier: unit.
   it('keeps the application update ready while About prepares an engine, including preparation failure', async () => {
     const service = await freshUpdateService('darwin');
     service.initUpdateService();
@@ -875,7 +843,6 @@ describe('binary version checks after an applied update', () => {
       preparation.resolve(false);
       await expect(result).rejects.toThrow('could not prepare harness update');
       expect(service.getUpdateStatus()).toBe('ready');
-      // A fresh user retry is allowed; a failed download cannot poison readiness.
       await expect(prepare?.({ sender: { id: 1 } }, 'codex', '9.0.0')).resolves.toEqual({ ready: true });
       expect(appRelaunch).not.toHaveBeenCalled();
       expect(appQuit).not.toHaveBeenCalled();
@@ -893,8 +860,6 @@ describe('binary version checks after an applied update', () => {
     } finally { service.stopUpdateService(); }
   });
 
-  // Greptile #7435: prepare A, then publish B while confirmation is open. The
-  // prepared flow must not leave the legacy force-download marker. Tier: unit.
   it('restarts a prepared harness without forcing a download of a superseding manifest', async () => {
     const service = await freshUpdateService('darwin');
     const { consumeStartupBinaryUpdateMarker } = await import('../agent-binaries/startup-update');
@@ -1299,10 +1264,6 @@ describe('checkForUpdate Linux installer flow', () => {
     }
   });
 
-  // Regression (2026-11-25, cloud desktop without polkit): a system .deb on a
-  // computer without pkexec quit Cindy, the script logged "pkexec not found"
-  // and relaunched the same version on every click. Both layouts must be
-  // refused before quitting. Mocked Electron, temporary files; unit.
   it.each([
     { name: 'an unmanaged Linux installation', debian: 'not-managed' as const, pkexec: true },
     { name: 'a system .deb without pkexec', debian: 'managed' as const, pkexec: false },
@@ -1374,11 +1335,6 @@ describe('checkForUpdate Linux installer flow', () => {
     expect(download).not.toHaveBeenCalled();
   });
 
-  // Only installs that need no pkexec password get the macOS-style startup
-  // apply and the Settings switch: Cindy's user-directory install, or a system
-  // .deb whose pkexec polkit already authorizes (cloud desktop images).
-  // Mocked Electron and layout probes; unit.
-  // A user install only carries the global/cn markers; the test build runs as one of them.
   const currentRegion: TestLinuxInstallation['region'] = CURRENT_CINDY_REGION === 'cn' ? 'cn' : 'global';
   const otherRegion: TestLinuxInstallation['region'] = currentRegion === 'cn' ? 'global' : 'cn';
   const userInstall: TestLinuxInstallation = {
@@ -1408,8 +1364,6 @@ describe('checkForUpdate Linux installer flow', () => {
     { name: 'a system .deb', recognized: null, strict: null, missingTools: [], action: 'none' },
     { name: 'a passwordless system .deb', recognized: null, strict: null, missingTools: [], preauthorized: true, action: 'relaunch' },
     { name: 'a user install', recognized: userInstall, strict: userInstall, missingTools: [], action: 'relaunch' },
-    // The splash waits once a relaunch is accepted, so a preflight that would
-    // fail after acceptance must keep startup on the normal path instead.
     { name: 'a user install missing bsdtar', recognized: userInstall, strict: userInstall, missingTools: ['bsdtar'], action: 'none' },
   ])('applies a staged Linux update at startup only for $name', async ({ recognized, strict, missingTools, preauthorized, action }) => {
     checkDebianManagedInstallation.mockReturnValue({ status: 'managed' });
@@ -1446,8 +1400,6 @@ describe('checkForUpdate Linux installer flow', () => {
     }
   });
 
-  // Regression: ARM64 must use the existing org-default and trusted IPC paths;
-  // earlier cases explicitly rejected it. Mocked Electron, temporary files; unit.
   it.each(['x64', 'arm64'])('allows the xd org beta default on Linux %s', async (arch) => {
     tryEnableUncustomizedBetaAtomic.mockReset();
     tryEnableUncustomizedBetaAtomic.mockResolvedValue(true);
@@ -1533,8 +1485,6 @@ describe('checkForUpdate 版本无关(占位 0.0.0)打包豁免', () => {
   });
 
   it('update-check-startup 同样豁免:即便本地残留已下好的 patch 也不触发 relaunch', async () => {
-    // 版本无关包与正式版同 userData,updates/ 里可能残留正式版下好的 patch;
-    // startup 快路径(manifest 拉不到 → 本地 patch 直接 relaunch)必须一并短路。
     appGetVersion.mockReturnValue('0.0.0');
     fetchManifest.mockResolvedValue(null);
     const updatesDir = path.join(TEST_USER_DATA, 'updates');
@@ -1598,7 +1548,6 @@ describe('personal version app update policy', () => {
 });
 
 
-// NZWG-9FC9：Apple 芯片上经 Rosetta 运行的 darwin-x64 包只能靠同版本的 arm64 包换装原生架构。
 describe('native architecture switch for Rosetta-translated macOS builds', () => {
   function armManifest(version = '0.0.64') {
     const manifest = updateManifest(version, `app/darwin-arm64/xdt-maker-${version}-arm64.zip`);
@@ -1631,8 +1580,6 @@ describe('native architecture switch for Rosetta-translated macOS builds', () =>
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     service.initUpdateService();
     try {
-      // A direct public check must use the app-only native manifest lookup,
-      // not the process-architecture engine feed (merge regression).
       fetchAppUpdateManifest.mockResolvedValue(armManifest());
       await expect(service.checkForUpdate()).resolves.toBe('ready');
       expect(fetchAppUpdateManifest).toHaveBeenCalledOnce();
@@ -1648,7 +1595,6 @@ describe('native architecture switch for Rosetta-translated macOS builds', () =>
     }
   });
 
-  // 重新授权标记按版本生效：同版本换装若写入，会在冷启动清掉已完成迁移用户的账号登录。
   it('does not write a relogin flag for a same-version switch', async () => {
     runningTranslated.mockReturnValue(true);
     const service = await freshUpdateService('darwin', 'x64');
@@ -1662,7 +1608,6 @@ describe('native architecture switch for Rosetta-translated macOS builds', () =>
     expect(info.requireRelogin).toBe(false);
   });
 
-  // Agent 按「重启后版本前进」判定成功；同版本换装交给它会在换装成功后报失败。
   it('does not offer a staged same-version switch to the Agent update flow', async () => {
     runningTranslated.mockReturnValue(true);
     const service = await freshUpdateService('darwin', 'x64');
@@ -1991,9 +1936,6 @@ describe('app update forward-only policy', () => {
       await probeStarted;
 
       await expect(service.checkForUpdate(updateManifest('0.0.63'))).resolves.toBe('idle');
-      // The manifest says the staged version is no longer eligible, but the
-      // pending busy probe still owns the apply decision. Keep the zip intact
-      // until that decision settles; only the marker is removed immediately.
       expect(fs.existsSync(stagedFile)).toBe(true);
       expect(fs.existsSync(path.join(TEST_USER_DATA, 'updates', 'patch-info.json'))).toBe(false);
 
@@ -2010,11 +1952,6 @@ describe('app update forward-only policy', () => {
 });
 
 describe('startup update relaunch safety', () => {
-  // Startup/splash auto-applies a staged patch as soon as it is ready — the
-  // historic behavior restored deliberately (owner-approved). A fresh launch has
-  // no in-flight agent turn / schedule to protect, so the startup gate skips the
-  // idle/busy/user-active checks that guard the *background* auto-relaunch and
-  // keeps only the essentials (disabled / dev / not-ready / relaunching).
   it('auto-applies a staged startup update as soon as it is ready', async () => {
     await expect(runStartupUpdate()).resolves.toMatchObject({
       hasUpdate: true,
@@ -2049,8 +1986,6 @@ describe('startup update relaunch safety', () => {
   });
 
   it('never runs the startup update flow (nor the native updater) on a dev build', async () => {
-    // The handler bails before any update work in dev (updater can't replace a
-    // forge/dev instance); the startup gate's `dev` branch is defense-in-depth.
     isDev.mockReturnValue(true);
     await expect(runStartupUpdate()).resolves.toMatchObject({ hasUpdate: false, action: 'none' });
   });
@@ -2071,12 +2006,10 @@ describe('startup update relaunch safety', () => {
       const autoApplyHandler = ipcHandlers.get('update-relaunch-auto');
       expect(startupHandler).toBeTypeOf('function');
       expect(autoApplyHandler).toBeTypeOf('function');
-      // Manual "立即重启" path stays a separate, unguarded listener.
       expect(ipcListeners.get('update-relaunch')).toBeTypeOf('function');
 
       await expect(startupHandler?.()).resolves.toMatchObject({ action: 'relaunch' });
 
-      // Startup/Splash relaunch is independent from the background idle setting.
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
       expect(service.getUpdateStatus()).toBe('ready');
     } finally {
@@ -2084,7 +2017,6 @@ describe('startup update relaunch safety', () => {
     }
   });
 
-  /** Boots the startup flow (staging a patch) and hands back the live module. */
   async function bootWithStagedPatch(options: {
     enabled?: boolean;
     manifest?: ReturnType<typeof updateManifest>;
@@ -2116,11 +2048,6 @@ describe('startup update relaunch safety', () => {
     }
   });
 
-  // Regression: a staged patch used to read as "about to relaunch" purely from
-  // status==='ready'. With auto-relaunch off the patch sits there indefinitely,
-  // so every cold boot re-observed 'ready' and callers (startImConnection) kept
-  // deferring to a "next cold boot" that behaved identically — the FeishuBot
-  // never came online and feishuBot:save failed with [IM_NOT_READY] forever.
   it('is false for a patch staged while auto-relaunch is off', async () => {
     const service = await bootWithStagedPatch({ enabled: false });
     try {
@@ -2273,7 +2200,6 @@ describe('startup update relaunch safety', () => {
       await probeStarted;
       await expect(service.enableUncustomizedBetaChannel()).resolves.toBe(true);
       expect(service.getUpdateStatus()).toBe('ready');
-      // 后续 ready 不要再挂住另一条 probe,否则延迟清理永远不会 flush。
       service.setUpdateAutoRelaunchBusyProbe(() => true);
 
       readUpdateChannelSettings.mockReturnValue({
@@ -2478,7 +2404,6 @@ describe('startup update relaunch safety', () => {
       expect(service.getUpdateStatus()).toBe('ready');
       const relaunch = ipcListeners.get('update-relaunch');
       expect(relaunch).toBeTypeOf('function');
-      // 回归：非可信或销毁期触发 update-relaunch 必须静默拦截、不抛 uncaughtException、不进入 executeRelaunch。
       guardTrustedAppRendererIpcOnEvent.mockReturnValueOnce(false);
       logInfo.mockClear();
       expect(() => relaunch?.({}, 'dark')).not.toThrow();
@@ -3073,17 +2998,11 @@ describe('splash 启动下载 0% 显式广播', () => {
   }
 
   beforeEach(() => {
-    // setStatus('ready') 会触发 evaluateAutoRelaunch;关掉无人值守开关,
-    // 避免测试进程里真的走到 executeRelaunch(spawn + process.exit)。
     readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: false });
   });
 
   it('启动(非 wasReady)路径:download() 之前恰好广播一次 progress:0', async () => {
     const { progressSends } = makeProgressCollector();
-    // ProgressNormalizer 只在进度上升时 emit,首个 ≥1% 事件在大补丁/慢网下
-    // 可能要等数秒;没有这条显式 0%,splash 会停留在 'checking'、grace 定时器
-    // 也看不到 'updating' 而提前放行进 app —— 这里锁死"下载真正开始前恰好
-    // 已广播一次 0%"的契约。
     let progressCountWhenDownloadStarted = -1;
     mockDownloadSuccess(() => {
       progressCountWhenDownloadStarted = progressSends().length;
@@ -3098,8 +3017,6 @@ describe('splash 启动下载 0% 显式广播', () => {
     expect(payloads[payloads.length - 1]).toMatchObject({ progress: 100 });
   });
 
-  // Regression (2026-11-17): retries were only logged, so the splash bar sat still with no
-  // reason. They now reach the splash channel at once as standard `download` progress.
   it('announces a retry and verification on the splash channel before the next byte', async () => {
     const { progressSends } = makeProgressCollector();
     download.mockImplementation(
@@ -3111,7 +3028,6 @@ describe('splash 启动下载 0% 显式广播', () => {
       }) => {
         opts.onProgress({ loaded: 40, total: 123, percent: 32.5, speedBps: 10 });
         opts.onRetry({ attempt: 2, delayMs: 1000, cause: new Error('connection reset') });
-        // Bytes flow again without the bar rising a whole percent: "Retrying…" must clear now.
         opts.onProgress({ loaded: 40, total: 123, percent: 32.5, speedBps: 10 });
         opts.onVerifying();
         fs.mkdirSync(path.join(TEST_USER_DATA, 'updates'), { recursive: true });
@@ -3142,26 +3058,17 @@ describe('splash 启动下载 0% 显式广播', () => {
     const service = await freshUpdateService('darwin');
     expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
 
-    // 清空第一轮的广播,只观察 superseding 轮。
     sends.length = 0;
     let progressCountWhenDownloadStarted = -1;
     mockDownloadSuccess(() => {
       progressCountWhenDownloadStarted = progressSends().length;
     });
 
-    // banner 已 ready(a=0.0.65),后台轮询发现更高的 b=0.0.66 → superseding。
-    // 此时用户在主界面,启动 splash 早已结束;0% 广播只属于启动态。
     expect(await service.checkForUpdate(updateManifest('0.0.66'))).toBe('ready');
     expect(progressCountWhenDownloadStarted).toBe(0);
   });
 });
 
-// 依据：无人值守空闲重启（PR #15743 评审约定）在拿到 Pi 启动锁后、发停止信号前必须复核活跃 Pi Subagent，
-// 有活动时释放锁并保留补丁等待下次空闲，手动更新和启动页更新行为保持不变。
-// 覆盖缺口：此前 updateService.test.ts 未覆盖 busyProbe 返回 false 后、acquirePiSubagentLaunchFence
-// 完成前新启动 Pi Subagent runner 的 TOCTOU 时序及 fail-closed 退让路径。
-// 最小失败输入：busyProbe 返回 false 后磁盘出现本进程所属 running Pi Subagent status.json，或复核抛错。
-// 层级：unit
 describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
   const RUN_ID = '123e4567-e89b-42d3-a456-426614174099';
 
@@ -3326,7 +3233,6 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       acquirePiSubagentLaunchFenceSpy.mockImplementation(async (home: string) => {
         if (injectRace) {
           injectRace = false;
-          // Simulate a Pi subagent spawning in the TOCTOU window after busyProbe returned false.
           writePiSubagentStatus('running');
         }
         const release = await actualPiSubagentRuns!.acquirePiSubagentLaunchFence(home);
@@ -3351,14 +3257,12 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       await fenceRetry.waitFor(firstFenceReleased.promise);
       await Promise.resolve();
 
-      // Fence was raised before re-checking active runners, then released without stopping any runner.
       expect(acquirePiSubagentLaunchFenceSpy).toHaveBeenCalledTimes(1);
       expect(fenceExistedDuringRecheck).toBe(true);
       expect(hasActivePiSubagentRunsSyncSpy).toHaveBeenCalledWith(agentHome, { hostPid: process.pid });
       expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
       expect(fs.existsSync(fencePath)).toBe(false);
 
-      // Update did not spawn or fail: staged patch, applyAttempts, resume marker, and ready state remain intact.
       expect(spawnProcess).not.toHaveBeenCalled();
       expect(exitSpy).not.toHaveBeenCalled();
       expect(service.getUpdateStatus()).toBe('ready');
@@ -3369,7 +3273,6 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(patchInfoAfterDefer.applyAttempts ?? 0).toBe(0);
       expect(fs.existsSync(resumeMarkerPath)).toBe(false);
 
-      // Once the subagent finishes and the 60s busy quiet period elapses, the background poller retries and succeeds.
       writePiSubagentStatus('completed');
       await vi.advanceTimersByTimeAsync(30_000);
       expect(spawnProcess).not.toHaveBeenCalled();
@@ -3444,7 +3347,6 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(patchInfoAfterDefer.applyAttempts ?? 0).toBe(0);
       expect(fs.existsSync(resumeMarkerPath)).toBe(false);
 
-      // Once the transient re-check error clears and the 60s busy quiet period elapses, the poller retries and succeeds.
       await vi.advanceTimersByTimeAsync(30_000);
       expect(spawnProcess).not.toHaveBeenCalled();
 

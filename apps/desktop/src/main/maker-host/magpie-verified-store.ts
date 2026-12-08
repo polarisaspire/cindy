@@ -5,7 +5,6 @@ import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 
 interface MagpieVerifiedSettings {
-  /** providerId -> { [agent]: sha256(normalizedMagpieQuotaEndpoint) }. */
   routes: Record<string, Partial<Record<AgentKind, string>>>;
 }
 
@@ -44,12 +43,6 @@ function normalizeRoutes(raw: unknown): MagpieVerifiedSettings['routes'] {
   return out;
 }
 
-/**
- * Persists which saved `(providerId, agent, endpoint)` routes have been confirmed to speak
- * Magpie's `/v1/magpie/quotas` endpoint. Stores only SHA-256 endpoint digests (no URLs or
- * credentials), scoped per owner. Editing a route's URL changes its digest and automatically
- * invalidates the marker so background tray polls never probe non-Magpie endpoints.
- */
 export function createMagpieVerifiedStore(options: { filePath(): string; scopeKey(): string }) {
   const log = createLogger('magpie-verified-store');
   const store = createOverrideSettingsFile<MagpieVerifiedSettings>({

@@ -1,13 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与结果：saveSelfHostedRelay / clearSelfHostedRelay 切换后保留成员配置和安全凭证，
- *   重新加载账号后可继续使用；forgetSelfHostedRelay 才撤销成员资格。
- * - Bug：手机切回官方中转会删除加入信息，电脑端切换则保留。
- * - 覆盖缺口：selfHostedRelaySignatures 只测签名与路由，不覆盖持久化及退出请求。
- * - 最小失败输入：加入一次后切回官方；旧实现删除配置并发送 DELETE。
- * - tier：unit，内存存储替身；不读取真实凭证、不访问网络。
- * - 实测耗时：单独运行 2.29 秒，用例执行 21ms（Windows，pnpm --filter mobile exec vitest run 此文件）。
- */
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 

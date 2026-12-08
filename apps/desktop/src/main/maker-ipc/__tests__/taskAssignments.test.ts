@@ -4,8 +4,6 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { assignTask, assignedSessionIds, readTaskAssignments, acknowledgeTaskEvent, importTaskAssignments } from '../taskAssignments.js';
 
-// Real persistence entry: V2 discarded explicit takeover relationships. Existing creator tests do
-// not cover an account-wide single assignee, CAS transfers or event dedup across restarts. Tier: unit.
 let root: string;
 beforeEach(async () => { root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-assignments-')); });
 afterEach(async () => { await fs.rm(root, { recursive: true, force: true }); });

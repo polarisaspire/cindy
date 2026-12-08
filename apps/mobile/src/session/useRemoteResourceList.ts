@@ -24,7 +24,6 @@ import { retryRemoteSyncRead, type RemoteSyncRun, useRemoteSyncCoordinator } fro
 import { startBoundedStartupRead } from './mobileHomeStartup';
 import { useStableValue } from '@/utils/useStableValue';
 
-/** One roster reader for resource routes, home and the picker. Host shards reconcile independently. */
 export function useRemoteResourceList(collectionId: string, rawTargets: readonly RemoteResourceHostTarget[], enabled = true) {
   const targets = useStableValue(
     rawTargets,
@@ -39,7 +38,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const { connectionEpoch, status, presenceVersion, getPresenceAvailability, invoke, openLink,
     onRemoteResourceChanged, subscribe, unsubscribe, getSubscriptionIdentity } = useDeviceLink();
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
-  // Shared caches use global auth identity; the per-hook generation only cancels local reads.
   const owner = remoteCollectionCacheOwner(user?.id ?? '', authGeneration);
   const binding = JSON.stringify([owner, accountGeneration, collectionId]);
   const bindingRef = useRef(binding); bindingRef.current = binding;
@@ -53,7 +51,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const [state, setState] = useState<{
     binding: string; items: HostedRemoteCollectionItem[]; replies: Record<string, number>;
     settled: boolean; loading: boolean; refreshing: boolean; error: string | null;
-    /** null means a relay-wide failure; otherwise errors belong to individual devices. */
     deviceErrors: Record<string, string> | null;
   }>(() => ({ binding, items: localItems(), replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} }));
   const deviceErrorsRef = useRef<Record<string, string> | null>({});
@@ -105,12 +102,9 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const cached = localItems();
     setState({ binding, items: cached, replies: {}, settled: hasRemoteCollectionCache(owner, collectionId), loading: true, refreshing: false, error: null, deviceErrors: {} });
     const cacheRead = startBoundedStartupRead(readRemoteResourceSnapshot(user?.id ?? ''), { home: [], items: {}, read: {} });
-    // A slow local cache must not hold up live reads. A late cache never replaces a fresh roster.
     const restore = (snapshot: Awaited<ReturnType<typeof readRemoteResourceSnapshot>>) => {
       if (cancelled || bindingRef.current !== binding) return;
       setState(current => {
-        // A fast computer must not suppress the saved rows of a slower one.
-        // Conversely, a fresh empty shard is a deletion and must never be restored.
         const present = new Set(current.items.map(row => row.host.deviceId));
         const missing = (snapshot.items[collectionId] ?? []).filter(row => !revokedDevicesStore.has(row.host.deviceId) && !present.has(row.host.deviceId)
           && !freshHosts.current.ids.has(row.host.deviceId));
@@ -139,9 +133,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
 
   const read = useCallback(async (run: RemoteSyncRun) => {
     if (!enabled || !active.current || hydrated !== binding || !collectionId) return;
-    // The relay starts as stopped/connecting during a cold launch.  Do not
-    // turn that transport startup window into a resource failure; the status
-    // dependency will schedule the same read once the relay is online.
     if ((status === 'stopped' || status === 'connecting') && !settledRef.current) return;
     const expected = ++generation.current;
     const changeAtStart = changes.current;
@@ -200,8 +191,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     });
     const failures: Array<{ deviceId: string; error: unknown }> = [];
     let offset = 0;
-    // Two workers, committing each host as it answers. A slow peer does not
-    // hold successful shards or the next free worker behind a batch barrier.
     const worker = async () => {
       while (offset < selected.length && current()) {
         const host = selected[offset++];
@@ -220,8 +209,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
         };
         try {
           if (status !== 'online') throw new Error(t('devices.resources.hostOffline'));
-          // An explicitly offline peer is an expected cached shard, not a failed
-          // refresh of the whole roster. Presence changes already schedule a read.
           if (getPresenceAvailability(host.deviceId) === false) {
             validateHost();
             continue;
@@ -273,14 +260,11 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     else failures.forEach(({ error }) => recovery.current?.failed(error));
   }, [binding, collectionId, connectionEpoch, enabled, getPresenceAvailability, hostReadKey, hydrated, i18n.language, invoke, isHostValidated, openLink, presenceKey, readKey, status, t, targets]);
 
-  // Phase pushes can arrive faster than a roster RPC. Keep one active read and
-  // one latest follow-up, using the same coordinator as other remote snapshots.
   const requestRefresh = useRemoteSyncCoordinator(
     read, JSON.stringify([binding, connectionEpoch, status, presenceKey, targets, enabled, hydrated]),
   );
   const refresh = useCallback((visible = true) => requestRefresh({ reason: visible ? 'visible' : 'changed' }), [read, requestRefresh]);
 
-  // Keep invalidation listening while hidden, but do no network work until visible.
   useEffect(() => {
     const off = onRemoteResourceChanged((deviceId, payload) => {
       if (payload.collectionId !== collectionId || !targets.some(host => host.deviceId === deviceId)) return;
@@ -296,8 +280,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     return () => { off(); app.remove(); };
   }, [collectionId, onRemoteResourceChanged, requestRefresh, targets]);
 
-  // Persist after commit, never from a React state updater (which may be replayed).
-  // remoteResourceCache coalesces concurrent shard updates onto a single disk write.
   useEffect(() => {
     if (state.binding !== binding || (!state.settled && Object.keys(state.replies).length === 0) || hydrated !== binding) return;
     writeRemoteCollectionCache(owner, collectionId, state.items);
@@ -325,7 +307,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const foreground = AppState.addEventListener('change', (value) => { stop(); if (value === 'active') start(); });
     return () => { stop(); foreground.remove(); };
   }, [collectionId, enabled, read, readKey, requestRefresh, status, targets]));
-  // Keep `sessions` topic interest stable across cache hydration and read-key updates.
   useFocusEffect(useCallback(() => {
     if (!enabled) return;
     let cancelled = false;
@@ -339,7 +320,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     });
     return () => { cancelled = true; cleanups.forEach((cleanup) => cleanup()); };
   }, [binding, collectionId, enabled, subscribe, targets, unsubscribe]));
-  // A roster refresh or disk hydration does not change which page the user is viewing.
   useFocusEffect(useCallback(() => {
     if (!enabled || status !== 'online' || collectionId !== BOT_GROUP_REMOTE_COLLECTION_ID) return;
     let releaseViews: Array<() => void> = [];
@@ -365,9 +345,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   ), [connectionEpoch, getPresenceAvailability, ownState, presenceKey, state.replies, status]);
   return {
     items: ownState ? visibleItems : [],
-    // A disk snapshot is still unverified on a cold mount. Keep the first
-    // screen in its loading state until a live collection read settles; after
-    // that, background refreshes continue to leave the current rows visible.
     loading: !ownState || (!state.settled && (state.loading || hydrated !== binding)),
     syncing: !ownState || state.loading || hydrated !== binding,
     refreshing: ownState && state.refreshing,

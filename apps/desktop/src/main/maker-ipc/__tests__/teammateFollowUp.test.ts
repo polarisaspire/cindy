@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { configureFollowUp, followUpConfig, FOLLOW_UP_CONFIG_ID } from '../teammateFollowUp.js';
 
-// Unit: production automation controller with in-memory scheduler ports, no timers or real profile.
-// V2 removed global follow-up. Verify persistent effects, not source strings: creation, idempotent
-// resume, pause, another teammate already monitoring, and revoked authority before a write.
 const schedule = (overrides: Partial<Schedule> = {}) =>
   ({
     id: 'follow',

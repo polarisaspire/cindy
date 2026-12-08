@@ -1,21 +1,10 @@
 import { isOpenRouterModelsUrl, mergeModelMetadata, parseModelsListResponse, type DiscoveredModel } from '@cindy/model-providers';
 
-/**
- * A collected catalog plus whether every advertised page was actually read.
- * Partial catalogs stay usable for additions; only a complete one may suggest
- * that a missing model was withdrawn upstream (#11298).
- */
 export interface CollectedModelDiscoveryPages {
   models: DiscoveredModel[] | null;
   complete: boolean;
 }
 
-/**
- * Pagination hints this collector does not follow. Seeing one means more pages may
- * exist, so the catalog must not be treated as complete (#11298 review). Deliberately
- * generic: any next/has-more/cursor/page-token field, a page count above one, or a
- * total above what was collected, at the top level or inside a pagination object.
- */
 const NEXT_HINT = /^(next.*|has_?(more|next).*|.*cursor.*|.*page_?token.*)$/i;
 const PAGE_COUNT = /^(total_?pages|page_?count|pages|last_?page|num_?pages)$/i;
 const TOTAL = /^(total|total_?count|total_?items|total_?results|count_?total)$/i;
@@ -38,7 +27,6 @@ function hasUnfollowedPagination(data: Record<string, unknown>, collected: numbe
   return scan(data, 0);
 }
 
-/** Follow catalog cursors only on the original endpoint. Never forward credentials to a next-link host. */
 export async function collectModelDiscoveryPages(
   first: unknown,
   endpoint: string,
@@ -76,8 +64,6 @@ export async function collectModelDiscoveryPagesWithStatus(
     ({ models: !options.requireComplete && models.size ? [...models.values()] : null, complete: false });
   let page = first;
   let current = origin;
-  // Stays false unless the advertised pages end normally; any skipped,
-  // refused, failed or capped page leaves the catalog partial.
   let complete = false;
   let allRowsValid = true;
   for (let count = 0; count < 100; count++) {
@@ -86,8 +72,6 @@ export async function collectModelDiscoveryPagesWithStatus(
     const record = page as { data?: unknown; models?: unknown; error?: unknown; error_code?: unknown };
     const raw = Array.isArray(page) ? page : Array.isArray(record.data) ? record.data
       : Array.isArray(record.models) ? record.models : [];
-    // A rejected envelope or malformed row is not evidence that a model is absent.
-    // Google non-chat resources are intentionally excluded, not malformed.
     const malformed = (record.error != null && record.error !== '')
       || (record.error_code !== undefined && record.error_code !== 0)
       || raw.some(item => {
@@ -124,10 +108,6 @@ export async function collectModelDiscoveryPagesWithStatus(
     try { page = await fetchPage(next.toString()); } catch { break; }
     current = next;
   }
-  // The ordinary OpenRouter list excludes speech. Fetch its separate catalog on
-  // the same credential-owned endpoint, using the caller's timeout/byte limits.
-  // Explicit filtered catalogs stay user-owned. Only additive discovery may keep
-  // chat after a speech outage; synchronization must not mistake it for removal.
   if (isOpenRouterModelsUrl(endpoint) && !origin.search && !origin.username && !origin.password) {
     const speech = new URL(origin);
     speech.searchParams.set('output_modalities', 'speech');
@@ -140,7 +120,6 @@ export async function collectModelDiscoveryPagesWithStatus(
       if (new Set([...models.keys(), ...speechModels.map(model => model.id)]).size > 10_000) complete = false;
       append(speechModels);
     } catch {
-      // Keep the successfully fetched catalog, as for a failed pagination request.
       complete = false;
     }
   }

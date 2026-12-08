@@ -3,10 +3,6 @@ import { MAX_FRAME_BYTES } from './protocol.js';
 import type { DirectRuntime, DirectRuntimeEvents, DirectRuntimeSession, DirectRuntimeCloseReason } from './directNegotiation.js';
 import { filterDirectSdp, isBlockedDirectAddress } from './directCandidatePolicy.js';
 
-/** Data-only WebRTC, shared by Electron and the isolated Mobile WebView. No STUN/TURN:
- * host candidates try the LAN, and the existing authenticated relay is the fallback.
- * Binary fragments preserve UTF-8 (including surrogate pairs) across 16 KiB SCTP limits.
- * A local traffic observer owns closing the peer connection after its final reading. */
 export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () => void): DirectRuntime {
   return { create(_id: string, events: DirectRuntimeEvents): DirectRuntimeSession {
     const pc = new RTCPeerConnection({ iceServers: [] });
@@ -36,11 +32,8 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
     const selectedPathAllowed = () => {
       try {
         const ice = pc.sctp?.transport.iceTransport;
-        // Older WebViews retain SDP filtering and the existing ACK fallback.
         if (!ice || typeof ice.getSelectedCandidatePair !== 'function') return true;
         const pair = ice.getSelectedCandidatePair();
-        // Address visibility is browser-controlled: mDNS/redacted values remain
-        // eligible. Never treat API availability as proof every IP is exposed.
         return !!pair && ![pair.local.address, pair.local.relatedAddress,
           pair.remote.address, pair.remote.relatedAddress].some(isBlockedDirectAddress);
       } catch { return false; }
@@ -63,7 +56,6 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
         || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null) { channel.close(); return; }
       dc = channel;
       dc.binaryType = 'arraybuffer';
-      // Always report the final zero, including messages smaller than a low-water mark.
       dc.bufferedAmountLowThreshold = 0;
       dc.onopen = () => {
         if (closed) return;
@@ -71,7 +63,6 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
         if (iceTransport && typeof iceTransport.getSelectedCandidatePair === 'function') {
           iceTransport.onselectedcandidatepairchange = () => { if (!selectedPathAllowed()) close(); };
         }
-        // mDNS/peer-reflexive addresses may only become visible after ICE.
         if (!selectedPathAllowed()) { close(); return; }
         events.open();
       };
@@ -106,8 +97,6 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
     pc.onconnectionstatechange = () => {
       if (closed) return;
       if (pc.connectionState === 'disconnected') {
-        // ICE can recover from a brief route change. Do not extend the deadline
-        // on repeated events; reliable ACK timeouts may still fall back sooner.
         disconnectTimer ??= setTimeout(() => close('network-failed'), 2_000);
       } else if (pc.connectionState === 'connected') {
         clearTimeout(disconnectTimer);
@@ -151,8 +140,6 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
             frame.set(bytes.subarray(offset, end), 1);
             dc.send(frame.buffer);
           }
-          // Report ongoing drain while busy, then stop at zero. Never notify synchronously
-          // from send(): native bridges and the reliable sender must commit their sequence first.
           scheduleBufferReport();
         } catch (error) { close(); throw error; }
       },

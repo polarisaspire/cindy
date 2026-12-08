@@ -12,7 +12,6 @@ export interface MagpieQuotaSnapshot {
   fetchedAt: number;
 }
 
-/** Probe only saved user API connections, using their own address and credential. */
 export function canReadMagpieUsage(provider: Provider | ProviderView | undefined): boolean {
   return provider?.source === 'user' && provider.auth?.method === 'apiKey';
 }
@@ -22,7 +21,6 @@ export function hasMagpieModels(provider: Provider | undefined, agent?: AgentKin
     && models?.some(model => model.discoveredSource?.kind === 'magpie'));
 }
 
-/** Preserve reverse-proxy prefixes. Never accept URL credentials, queries or fragments. */
 export function magpieQuotaEndpoint(upstream: string): string | null {
   try {
     const url = new URL(upstream);
@@ -32,7 +30,6 @@ export function magpieQuotaEndpoint(upstream: string): string | null {
   } catch { return null; }
 }
 
-/** Only quota fields cross IPC; account names, emails and arbitrary upstream errors do not. */
 export function parseMagpieQuota(value: unknown, fetchedAt: number): MagpieQuotaSnapshot {
   const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
   if (!object(value) || value.object !== 'list' || !Array.isArray(value.data) || value.data.length > 200) throw new Error('invalid Magpie quota');
@@ -52,7 +49,6 @@ export function parseMagpieQuota(value: unknown, fetchedAt: number): MagpieQuota
       windows.push({ name: window.name, remaining: window.remaining, resetsAt: Number.isFinite(reset) ? reset : null, ...(pool ? { pool } : {}) });
     }
     const readAt = typeof account.readAt === 'string' ? Date.parse(account.readAt) : NaN;
-    // This is the public model namespace, not a login or account identifier.
     const providerId = typeof account.provider === 'string' && /^[\w.-]{1,128}$/.test(account.provider) ? account.provider : null;
     return {
       ...(providerId ? { providerId } : {}),
@@ -63,8 +59,6 @@ export function parseMagpieQuota(value: unknown, fetchedAt: number): MagpieQuota
   return { kind: 'magpie-quota', accounts, fetchedAt };
 }
 
-/** A task has no upstream-account routing receipt. Never combine several accounts
- * or substitute an unrelated family's quota for the selected model. */
 export function magpieQuotaWindowsForModel(snapshot: MagpieQuotaSnapshot | null, modelId: string | null | undefined, now: number) {
   if (!snapshot || !modelId) return [];
   const slash = modelId.indexOf('/');

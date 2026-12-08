@@ -1,7 +1,6 @@
 import { useRef, useSyncExternalStore } from 'react';
 import { getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
-/** Local data lifecycle only: never substitute this for the auth owner's generation. */
 export function useRelayDataGeneration(accountGeneration: number): number {
   const route = useSyncExternalStore(subscribeSelfHostedRelayRoute,
     getSelfHostedRelayRouteGeneration, getSelfHostedRelayRouteGeneration);

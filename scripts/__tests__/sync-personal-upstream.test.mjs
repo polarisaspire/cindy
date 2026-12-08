@@ -1,11 +1,3 @@
-// Production entry: syncStableReleases/publicationGate, with only Git/GitHub/time
-// boundaries injected. Rule: formal releases only; exact-source CI before public
-// Windows/Linux updates; conflicts and partial publication must not ship.
-// Existing publisher tests cannot cover synchronization, dispatch races or retries.
-// Minimal failures: a beta ahead of stable, one conflicting file, failed CI, an
-// already-published tag, a lost dispatch response, or historical v1.0.0 outranking
-// the later v0.1.x line. Publication dates (not version or API order) must govern
-// staging and release provenance. Tier: unit; no real waits.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { stableReleases, releaseIdentity, publicationGate, syncStableReleases } from '../sync-personal-upstream.mjs';
@@ -126,7 +118,6 @@ test('stable selection follows publication time across version resets, not API o
   assert.deepEqual(stableReleases(catalog).map(item => item.tag_name), expected);
   assert.equal(catalog[0], historical, 'selection must not mutate the API catalog');
   assert.deepEqual(stableReleases(catalog.toReversed()).map(item => item.tag_name), expected);
-  // Equal-second publications use release ID, never the larger version number.
   assert.deepEqual(stableReleases([historical, { ...newest, published_at: historical.published_at }])
     .map(item => item.tag_name), ['v0.1.126', 'v1.0.0']);
 });

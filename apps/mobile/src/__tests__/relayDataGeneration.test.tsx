@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-// Unit: the production lifecycle hook must retire Home reads on route changes
-// even when auth stays signed in. Existing relay tests only covered connection routing.
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';

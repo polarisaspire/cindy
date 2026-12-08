@@ -14,7 +14,6 @@ import { configureFollowUp, followUpConfig } from './teammateFollowUp.js';
 import { routeModelFields } from './botV2Carryover.js';
 import { getScheduler, getProjectAutomationLoader } from '../scheduler-host/index.desktop.js';
 
-/** Bind the ordinary scheduler to the actual calling teammate, never a model-supplied identity. */
 export async function runTeammateFollowUpTool(params: {
   callerSessionId: string;
   enabled?: boolean;
@@ -65,7 +64,6 @@ export async function runTeammateFollowUpTool(params: {
             );
             await assertCurrent();
             if (!profile.canonicalSessionId || !route) throw new Error('MODEL_OR_CHAT_UNAVAILABLE');
-            // The monitor's tools must run here. Do not silently move monitoring to a provider's computer.
             if (route.agentDeviceId && route.agentDeviceId !== 'local')
               throw new Error('LOCAL_MODEL_REQUIRED');
             const model = routeModelFields({ ...route, agentDeviceId: undefined });

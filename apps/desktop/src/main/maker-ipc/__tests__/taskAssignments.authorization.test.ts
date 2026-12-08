@@ -3,12 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-// Unit: real Desktop admission -> assignment adapter -> isolated file store.
-// PR #12's ordinary user task was allowed without the context the new write needs.
-// The existing adapter suite mocks that context, while the authorization suite
-// never executes an ordinary assignment. This separate fixture keeps both real.
-// Minimum: an ordinary owner turn assigning an active local task to a valid bot.
-// Linux Node 24 standalone: 6.44s wall (172ms tests; shared setup/collection dominates).
 const h = vi.hoisted(() => ({
   root: '', owner: 'owner', key: 'input-1', permissionCurrent: true,
   db: undefined as unknown, notify: vi.fn(),

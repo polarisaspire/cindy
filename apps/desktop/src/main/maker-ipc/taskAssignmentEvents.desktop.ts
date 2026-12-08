@@ -12,8 +12,6 @@ export function startTaskAssignmentEvents(ports: {
   send(input: Parameters<AssignmentEventPorts['send']>[0] & { assertCurrent(): void }): Promise<boolean>;
   failed(error: unknown): void;
 }) {
-  // This check also runs for durable queue items restored after restart. No live closure or
-  // conversation text can restore a released/reassigned relationship.
   setTaskAssignmentInputValidator(async (target, item) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot || isAppSessionBoundaryPending()) throw new Error('HOST_NOT_READY');
@@ -48,7 +46,6 @@ export function startTaskAssignmentEvents(ports: {
       acknowledge: (id, revision, key) => acknowledgeTaskEvent(root, id, revision, key, assertCurrent),
     });
     const current = consume;
-    // Reconcile only explicitly registered tasks after startup/account restoration, never all tasks.
     void (async () => {
       await importLegacyTaskAssignments(root, assertCurrent);
       const records = await readTaskAssignments(root);
