@@ -23,16 +23,17 @@ const h = vi.hoisted(() => ({
 const missing = () => Object.assign(new Error('not found'), { code: 'ENOENT' });
 vi.mock('node:fs', () => ({
   default: {
-    statSync: (file: string) => {
+    statSync: (file: string, options?: { bigint?: boolean }) => {
       if (h.crashed) throw new Error('simulated process termination');
-      if (file === '/' || /^\/proc\/\d+\/root$/.test(file)) return { dev: 1, ino: file.includes('/789/') ? 2 : 1 };
+      if (file === '/' || /^\/proc\/\d+\/root$/.test(file)) {
+        const ino = file.includes('/789/') ? 2 : 1;
+        return options?.bigint ? { dev: 1n, ino: BigInt(ino) } : { dev: 1, ino };
+      }
       if (!h.files.has(file)) throw missing();
-      return {
-        size: Buffer.byteLength(h.files.get(file)!),
-        mode: 0o100644,
-        uid: 0,
-        gid: 0,
-      };
+      const size = Buffer.byteLength(h.files.get(file)!);
+      return options?.bigint
+        ? { size: BigInt(size), mode: 0o100644n, uid: 0n, gid: 0n }
+        : { size, mode: 0o100644, uid: 0, gid: 0 };
     },
     existsSync: (file: string) => h.files.has(file),
     readFileSync: (file: string) => {

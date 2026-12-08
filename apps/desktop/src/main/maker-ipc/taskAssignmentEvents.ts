@@ -50,7 +50,7 @@ export function createTaskAssignmentEvents(ports: AssignmentEventPorts) {
     await validate();
     const labels: Record<string, string> = { assigned: '已交接给你负责', completed: '本轮结束', error: '出错', 'needs-interaction': '等待处理' };
     const message = `接管任务状态通知（宿主自动事件，不是用户新指令）：任务 ${snapshot.sessionId} 现为「${labels[snapshot.phase]}」。\n`
-      + `请先用 get_task_responsibility 确认自己仍是负责人且通知已开启，再用 get_task_digest 核对当前状态；已解除、转交或暂停则忽略旧通知。按已有目标、授权和你的分工规则跟进或向主人汇报。本轮结束不等于业务完成；不要替主人批准权限，不要恢复明确停止或归档的任务。\n`
+      + `请先用 get_task_responsibility 确认自己仍是负责人且通知已开启，再用 get_task_digest 核对当前状态；已解除、转交或暂停则忽略旧通知。按已有目标、授权和你的分工规则跟进或向用户汇报。本轮结束不等于业务完成；不要替用户批准权限，不要恢复明确停止或归档的任务。\n`
       + `任务链接：cindy://session/${encodeURIComponent(snapshot.sessionId)}`;
     if (recipient === skipRecipient || await ports.send({ sessionId: snapshot.sessionId, recipient, clientId: `task-assignment-${row.revision}:${key}`, message, validate })) {
       ports.assertCurrent();
