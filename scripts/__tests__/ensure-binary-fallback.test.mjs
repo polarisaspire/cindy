@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 import { ensureBinary } from '../ensure-agent-binaries.mjs';
-import { fetchReleaseAsset, installPinnedPlatform } from '../../tools/ripgrep/update.mjs';
+import { fetchReleaseAsset, installPinnedPlatform, extractZip } from '../../tools/ripgrep/update.mjs';
 
 const PLATFORM = 'test-fallback-platform';
 const CLAUDE_PIN = JSON.parse(fs.readFileSync('tools/claude/latest.json', 'utf8')).version;
@@ -159,3 +159,50 @@ for (const status of [401, 404]) {
     assert.equal(attempts, 1);
   });
 }
+
+function buildStoredZip(entryName, data) {
+  const nameBuf = Buffer.from(entryName, 'utf8');
+  const crc = zlib.crc32(data) >>> 0;
+  const local = Buffer.alloc(30 + nameBuf.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(nameBuf.length, 26);
+  nameBuf.copy(local, 30);
+
+  const central = Buffer.alloc(46 + nameBuf.length);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt32LE(crc, 16);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(nameBuf.length, 28);
+  nameBuf.copy(central, 46);
+
+  const centralOffset = local.length + data.length;
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length, 12);
+  end.writeUInt32LE(centralOffset, 16);
+
+  return Buffer.concat([local, data, central, end]);
+}
+
+test('extractZip(ripgrep): extracts absolute-path zip archives including under Windows Git Bash', async () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-zip-test-'));
+  try {
+    const zipPath = path.join(work, 'ripgrep-test.zip');
+    const destDir = path.join(work, 'out');
+    fs.mkdirSync(destDir, { recursive: true });
+    fs.writeFileSync(zipPath, buildStoredZip('ripgrep-test/rg.exe', BIN));
+    await extractZip(zipPath, destDir);
+    assert.ok(fs.readFileSync(path.join(destDir, 'ripgrep-test', 'rg.exe')).equals(BIN));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+});

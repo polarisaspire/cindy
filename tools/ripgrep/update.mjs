@@ -267,31 +267,42 @@ async function extractTarGz(archivePath, destDir) {
   });
 }
 
-async function extractZip(archivePath, destDir) {
+export async function extractZip(archivePath, destDir) {
   const errors = [];
+
+  if (process.platform === 'win32') {
+    const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    if (fs.existsSync(systemTar)) {
+      try {
+        await runCommand(systemTar, ['-xf', archivePath, '-C', destDir]);
+        return;
+      } catch (err) {
+        errors.push(`system32 tar: ${err.message}`);
+      }
+    }
+    try {
+      await runCommand(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-Command',
+          '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:CINDY_ZIP_ARCHIVE -DestinationPath $env:CINDY_ZIP_DEST -Force',
+        ],
+        { env: { ...process.env, CINDY_ZIP_ARCHIVE: archivePath, CINDY_ZIP_DEST: destDir } },
+      );
+      return;
+    } catch (err) {
+      errors.push(`powershell Expand-Archive: ${err.message}`);
+    }
+  }
 
   try {
     await runCommand('tar', ['-xf', archivePath, '-C', destDir]);
     return;
   } catch (err) {
     errors.push(`tar: ${err.message}`);
-  }
-
-  if (process.platform === 'win32') {
-    try {
-      await runCommand('powershell.exe', [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force',
-        archivePath,
-        destDir,
-      ]);
-      return;
-    } catch (err) {
-      errors.push(`powershell Expand-Archive: ${err.message}`);
-    }
   }
 
   try {
