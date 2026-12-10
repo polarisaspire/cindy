@@ -42,6 +42,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpRequiredMcpUnavailableError,
+  AcpResumeUnavailableError,
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
@@ -137,6 +138,7 @@ export interface AcpAgentDeps extends AgentDeps {
   verificationForTask?(key: string, sessionId: string): AcpVerificationRecovery | undefined;
   clientInfo: AcpClientInfo;
   onSessionCapabilities?: (harnessKey: string, capabilities: Capabilities) => void;
+  observeResumeSupport?: (harnessKey: string, supported: boolean) => void;
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
   observeTurnStart?: (harnessKey: string, sessionId?: string) => OpenAcpSessionOptions['onPromptSent'];
@@ -382,14 +384,16 @@ export class AcpAgent extends BaseAgent {
         return null;
       }
     };
+    const capabilitiesAllowed = !reviewMode && !application && !isolatedBotProfile(opts.botRuntimeProfile);
+    const skillsAllowed = capabilitiesAllowed && (!hosted || hosted.acpSkillsAllowed === true);
     const readSkills = () => this.readSessionSkills(opts.workingDir, hosted, logger);
     const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
-      if (reviewMode || application || isolatedBotProfile(opts.botRuntimeProfile)) return null;
+      if (!capabilitiesAllowed) return null;
       return {
         pluginRoster: hosted
           ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => '')
           : this.readPluginRoster(opts.workingDir, logger),
-        skills: await readSkills(),
+        skills: skillsAllowed ? await readSkills() : [],
       };
     };
     const renderMemoryText = (
@@ -438,7 +442,7 @@ export class AcpAgent extends BaseAgent {
     const initialContextWatermark = watermarkStore && opts.resumeSessionId
       ? watermarkStore.read(opts.resumeSessionId)
       : undefined;
-    const expandSlashInvocation = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || application ? undefined
+    const expandSlashInvocation = !skillsAllowed ? undefined
       : (text: string) => expandPluginEngineSkillInvocation(
           text,
           readSkills,
@@ -596,11 +600,20 @@ export class AcpAgent extends BaseAgent {
     try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
-      this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
-      session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());
+      if (!hostProviderId) {
+        this.acpDeps.onSessionCapabilities?.(harnessKey, session.capabilities);
+        session.onCapabilitiesChange((capabilities) => this.acpDeps.onSessionCapabilities?.(harnessKey, capabilities));
+      }
       return session;
     } catch (error) {
       disposeBridge();
+      const cause = error instanceof AgentStartupCleanupPendingError || error instanceof AgentStartupStoppedError
+        ? error.cause
+        : error;
+      if (cause instanceof AcpResumeUnavailableError && cause.why === 'unsupported') {
+        this.acpDeps.observeResumeSupport?.(harnessKey, false);
+      }
       throw error;
     }
   }
