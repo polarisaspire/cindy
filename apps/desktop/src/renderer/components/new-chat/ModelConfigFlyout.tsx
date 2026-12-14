@@ -17,16 +17,17 @@ import type { Effort } from '@/lib/userPreferences.types';
 import { EFFORT_TIER_COLORS } from '@/themes/effortTierColors';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 
+import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import { ModelHarnessPicker, type HostRoutedPluginHarnessOption } from './ModelHarnessPicker';
 import { EffortQuickMenu } from './EffortQuickMenu';
 import { Switch } from '@/components/ui/switch';
-import type { UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
+import type { BoundPluginDisplayEntry, UnifiedEngine, UnifiedRowConfig } from './unifiedModelSelection';
 
 export type ModelConfigFlyoutState = 'recommended' | 'customized' | 'favorite';
 
 export interface ModelConfigFlyoutProps {
-  entry: UnifiedModelEntry;
-  config: UnifiedRowConfig;
+  entry: UnifiedModelEntry | BoundPluginDisplayEntry;
+  config: UnifiedRowConfig | null;
   state: ModelConfigFlyoutState;
   sourceLabel: string;
   deviceId?: string;
@@ -38,6 +39,7 @@ export interface ModelConfigFlyoutProps {
   engineLocked?: boolean;
   harnessOnly?: boolean;
   pluginHarnesses?: readonly HostRoutedPluginHarnessOption[];
+  boundPluginUnavailable?: React.ReactNode;
   onEngineChange: (engine: UnifiedEngine) => void;
   onEffortChange: (effort: Effort) => void;
   onFastChange: (enabled: boolean | 'ultrafast') => void;
@@ -60,6 +62,7 @@ export function ModelConfigFlyout({
   engineLocked = false,
   harnessOnly = false,
   pluginHarnesses,
+  boundPluginUnavailable,
   onEngineChange,
   onEffortChange,
   onFastChange,
@@ -70,20 +73,23 @@ export function ModelConfigFlyout({
 }: ModelConfigFlyoutProps) {
   const { t } = useTranslation();
   const displayName = localizedModelName(entry.displayName, t);
-  const showThinking = config.agent === 'pi' && config.capability?.thinkingToggle === true;
-  const showSlider = !showThinking && config.efforts.length > 1;
-  const contextLimit = useModelContextLimit(deviceId ? null : {
+  const activePlugin = pluginHarnesses?.find(option => option.active)
+    ?? (!config && pluginHarnesses?.length === 1 ? pluginHarnesses[0] : undefined);
+  const byokEffort = activePlugin?.byokEffort;
+  const showThinking = !byokEffort && config?.agent === 'pi' && config.capability?.thinkingToggle === true;
+  const showSlider = config && !showThinking && config.efforts.length > 1;
+  const contextLimit = useModelContextLimit(deviceId || !config ? null : {
     providerId: entry.providerId,
     agent: config.engine === 'cc' ? 'claude-code' : config.engine,
     modelId: config.wireModelId ?? entry.modelId,
   });
-  const contextWindow = contextLimit.limit ?? config.capability?.contextWindow ?? 0;
-  const codexDefaultContext = config.engine === 'codex';
+  const contextWindow = contextLimit.limit ?? config?.capability?.contextWindow ?? 0;
+  const codexDefaultContext = config?.engine === 'codex';
   const remoteCodexContext = useCodexContextWindow({
     enabled: Boolean(deviceId) && codexDefaultContext,
     deviceId,
     providerId: entry.providerId,
-    modelId: config.wireModelId ?? entry.modelId,
+    modelId: config?.wireModelId ?? entry.modelId,
   });
   const codexContext = codexDefaultContext
     ? deviceId ? remoteCodexContext : contextLimit.codexContext ?? null
@@ -124,7 +130,7 @@ export function ModelConfigFlyout({
         >
           {displayName}
         </span>
-        {!harnessOnly && (
+        {config && !harnessOnly && (
           <button
             type="button"
             disabled={disabled}
@@ -183,7 +189,7 @@ export function ModelConfigFlyout({
           />
         </div>
       )}
-      {!harnessOnly && (showSlider || config.fastCapable) && (
+      {config && !harnessOnly && !byokEffort && (showSlider || config.fastCapable) && (
         <EffortQuickMenu
           className="w-full pt-3.5"
           efforts={showSlider ? config.efforts : []}
@@ -202,22 +208,37 @@ export function ModelConfigFlyout({
         />
       )}
 
+      {byokEffort && byokEffort.efforts.length > 1 && (
+        <EffortQuickMenu
+          className="w-full pt-3.5"
+          efforts={byokEffort.efforts}
+          effort={byokEffort.effort}
+          recommended={byokEffort.defaultEffort}
+          unselectedLabel={t('newChat.modelSelector.effortLabel')}
+          labelOf={(effort) => t(`effortLevels.${effort}`, { defaultValue: effort })}
+          onEffortChange={(effort) => isPluginEngineEffort(effort) && activePlugin?.onSelectEffort?.(effort)}
+          speed={null}
+          disabled={disabled}
+        />
+      )}
+
       <ModelHarnessPicker
-        entry={entry}
-        value={config.engine}
+        entry={entry.recommended === undefined ? null : entry}
+        value={config?.engine ?? null}
         disabled={disabled}
         locked={engineLocked}
         selectOnClick={harnessOnly}
         pluginHarnesses={pluginHarnesses}
+        boundPluginUnavailable={boundPluginUnavailable}
         onChange={onEngineChange}
       />
 
-      {config.capability?.displayPricing && config.capability.currency && (
+      {config?.capability?.displayPricing && config.capability.currency && (
         <div className="mt-2.5 max-h-72 overflow-y-auto border-t border-[var(--model-dropdown-border)] pt-2.5">
           <DisplayPricingDetails model={config.capability} />
         </div>
       )}
-      {!config.capability?.displayPricing && price && (
+      {!config?.capability?.displayPricing && price && (
         <div className="mt-2.5 border-t border-[var(--model-dropdown-border)] pt-2 text-12 leading-[1.7] text-[var(--text-tertiary)]">
           <div className="flex flex-wrap items-baseline gap-x-1">
             <span>{t('newChat.modelSelector.pricing.title')}</span>
@@ -257,7 +278,7 @@ export function ModelConfigFlyout({
         </div>
       )}
 
-      {!harnessOnly && (
+      {config && !harnessOnly && (
         <div className="mt-2 flex min-h-[22px] items-center justify-between border-t border-[var(--model-dropdown-border)] pt-2 text-11">
           <span
             className={
