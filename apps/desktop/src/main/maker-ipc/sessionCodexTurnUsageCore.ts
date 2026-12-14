@@ -727,6 +727,15 @@ export function recordSessionCodexTurnUsage(
         }
         const billing = turnBillingSource(turnContext, isSubscriptionValue ? 'subscription' : hasEffectiveGatewayRoute ? 'xd-gateway' : usesReferencePriceEstimate ? 'provider-api' : 'unknown');
         if (isSubscriptionValue && !billing.providerId) billing.providerId = isCodexXaiProviderRoute ? 'xai' : 'openai';
+        const maxRequestInputTokens =
+          codexSegmentsReliable && codexUsageSegments.every(segment => !segment.requestBoundaryUnknown)
+            ? Math.max(
+                0,
+                ...codexUsageSegments.map(
+                  segment => segment.inputTokens + segment.cacheReadTokens + segment.cacheCreateTokens,
+                ),
+              ) || undefined
+            : undefined;
         const turnUsageDetails = buildTurnUsageDetails({
           ...billing,
           perModelTokens: useSegmentModels
@@ -737,6 +746,7 @@ export function recordSessionCodexTurnUsage(
           cacheReadTokens: cachedTokens,
           cacheCreateTokens: cacheCreationTokens,
           model: turnModel,
+          maxRequestInputTokens,
           durationMs: u.durationMs,
           turnDurationMs: u.turnDurationMs,
           trace: u.generationTrace,

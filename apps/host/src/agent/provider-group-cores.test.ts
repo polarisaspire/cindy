@@ -43,5 +43,5 @@ test('the received-share poller core, its list authority and the Host share list
   assert.equal(cores.status, 0, cores.stderr);
   const shell = load(t, `${link}/providerShareGuest.ts`);
   assert.notEqual(shell.status, 0);
-  assert.match(shell.stderr, /ELECTRON_IMPORT: .*main\/authManager\.ts -> electron/);
+  assert.match(shell.stderr, /ELECTRON_IMPORT: .*main\/(?:authManager|clientEndpointsService)\.ts -> electron/);
 });

@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
 import { useRelayDataGeneration } from '@/device-link/useRelayDataGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { useRevokedDevices, revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { botGroupViewTopic } from '@cindy/device-link';
@@ -74,8 +75,10 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const accountGeneration = useRelayDataGeneration(authGeneration);
   const revoked = useRevokedDevices();
   const { t, i18n } = useTranslation();
-  const { connectionEpoch, status, presenceVersion, getPresenceAvailability, invoke, openLink,
-    onRemoteResourceChanged, subscribe, unsubscribe, getSubscriptionIdentity } = useDeviceLink();
+  const { getPresenceAvailability, invoke, openLink,
+    onRemoteResourceChanged, subscribe, unsubscribe, getSubscriptionIdentity } = useDeviceLinkActions();
+  const targetDeviceIds = useMemo(() => targets.map((target) => target.deviceId), [targets]);
+  const { connectionEpoch, status, availabilityKey: presenceKey } = useDeviceLinkTargetsAvailability(targetDeviceIds);
   useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const owner = remoteCollectionCacheOwner(user?.id ?? '', authGeneration);
   const binding = JSON.stringify([owner, accountGeneration, collectionId]);
@@ -101,7 +104,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   const changedHosts = useRef(new Map<string, symbol>());
   const settledRef = useRef(false);
   settledRef.current = state.binding === binding && state.settled;
-  const presenceKey = targets.map((target) => `${target.deviceId}:${getPresenceAvailability(target.deviceId)}`).join('|');
   const readKey = JSON.stringify([binding, connectionEpoch, status, presenceKey, targets, i18n.language]);
   const completedFullRead = useRef<string | null>(null);
   const validatedRead = useRef<string | null>(null);
@@ -131,7 +133,6 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
     const currentSub = subscriptionReader.current?.(host.deviceId, ['sessions']) ?? null;
     return entry.subscription !== null && entry.subscription === currentSub;
   }, [hostReadKey]);
-  void presenceVersion;
   useEffect(() => {
     generation.current += 1;
     deviceErrorsRef.current = {};
@@ -160,19 +161,19 @@ export function useRemoteResourceList(collectionId: string, rawTargets: readonly
   }, [binding, collectionId, owner, user?.id]);
 
   useEffect(() => {
-    if (!enabled || hydrated !== binding || state.settled || (status !== 'stopped' && status !== 'connecting')) return;
+    if (!enabled || hydrated !== binding || (state.settled && !state.loading) || (status !== 'stopped' && status !== 'connecting')) return;
     const timer = setTimeout(() => {
       deviceErrorsRef.current = null;
-      setState((old) => old.binding === binding && !old.settled ? {
+      setState((old) => old.binding === binding && (!old.settled || old.loading) ? {
         ...old, settled: true, loading: false, refreshing: false, error: t('devices.resources.hostOffline'), deviceErrors: null,
       } : old);
     }, REMOTE_RESOURCE_STARTUP_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [binding, enabled, hydrated, state.settled, status, t]);
+  }, [binding, enabled, hydrated, state.loading, state.settled, status, t]);
 
   const read = useCallback(async (run: RemoteSyncRun) => {
     if (!enabled || !active.current || hydrated !== binding || !collectionId) return;
-    if ((status === 'stopped' || status === 'connecting') && !settledRef.current) return;
+    if (status === 'stopped' || status === 'connecting') return;
     const expected = ++generation.current;
     const changeAtStart = changes.current;
     const subscriptionAtStart = subscriptionStamp();

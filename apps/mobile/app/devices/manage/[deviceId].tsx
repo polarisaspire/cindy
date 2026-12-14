@@ -19,6 +19,8 @@ import {
   DevicePeerUpdateBanner,
 } from '@/device-link/DeviceLiveStatusCard';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList';
+import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
+import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
 import { DeviceIconEditorSheet } from '@/device-link/DeviceIconEditorSheet';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { MobileDeviceIcon } from '@/device-link/MobileDeviceIcon';
@@ -294,6 +296,17 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     </Pressable>
   ) : null;
   const deviceName = device?.name ?? '';
+  const agentNetUpgrade = useAgentNetUpgradePrompt(device);
+  const agentNetUpgradeBanner = device && agentNetUpgrade.mode !== 'hidden' ? (
+    <AgentNetUpgradeBanner
+      canOpenSettings={agentNetUpgrade.canOpenSettings}
+      deviceName={device.name}
+      mode={agentNetUpgrade.mode}
+      onOpenSettings={agentNetUpgrade.openSettings}
+      testIDPrefix="deviceInformation.agentNetUpgrade"
+      variant="card"
+    />
+  ) : null;
   const openRemoteDesktop = useCallback(() => push({
     pathname: '/devices/desktop/[deviceId]',
     params: { deviceId, deviceName },
@@ -312,6 +325,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     });
   }, [deviceId, deviceName, push]);
   const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
+  const openMcpServers = () => push({ pathname: '/settings/mcp', params: { deviceId } });
   const onCheckUpdateAgain = () => {
     setUpdateFeedback(null);
     void monitoring.checkUpdate();
@@ -380,12 +394,14 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           onOpenRemoteTerminal={canOpen ? openRemoteTerminal : null}
           onImportSessions={canOpen ? openImportSessions : null}
           onOpenProviderShares={canOpen ? openProviderShares : null}
+          onOpenMcpServers={canOpen ? openMcpServers : null}
           update={monitoring.updateEligible ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
             submitting: updateSubmitting,
             onRequestUpdate,
           } : null}
+          agentNetUpgrade={agentNetUpgradeBanner}
           liveStatus={monitoring.statusEligible ? {
             content: (
               <DeviceLiveStatusSection
@@ -481,6 +497,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             />
           ) : null}
 
+          {agentNetUpgradeBanner}
+
           {monitoring.statusEligible ? (
             <DeviceLiveStatusSection
               cpuModel={device.deviceInfo?.cpuLabel}
@@ -549,6 +567,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 label={t('providerShare.manage.list.title')}
                 onPress={openProviderShares}
                 testID="deviceInformation.providerShares"
+              />
+            ) : null}
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('settings.mcp.title')}
+                chevron
+                disabled={busy}
+                label={t('settings.mcp.title')}
+                onPress={openMcpServers}
+                testID="deviceInformation.mcpServers"
               />
             ) : null}
             <ActionInfoRow
