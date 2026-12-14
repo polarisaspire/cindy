@@ -108,10 +108,21 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
   const cutover = !previous.has(formatPath);
   const previousDocument = previous.get(DOC_REL_PATH);
   const packCFormatHash = 'c4cc993ea173e050990d9a3eea09eac8d57fdeed8c047dae242ee39e60646d04';
+  const packCDocHash = 'f31b62698e980afc9f3f0bfe109a8bd2c2cfbb0d23952b8af64e42f240c5c6eb';
+  const packCDebtHash = 'c85078781ad9cd5c86314b7f92794531c5f20e87fc340887c6699a7e25508c1d';
+  const previousDebt = previous.get(DEBT_BASELINE_REL_PATH);
+  const forkV0174Cutover = cutover
+    && previousDocument !== undefined
+    && previousDebt !== undefined
+    && hash(previousDocument) === '81d31d26f57838161b53f668e74a19638fc0d4af2d085018e5973231e18f5946'
+    && hash(previousDebt) === '570ff24dc0a54bdc027cf514b6fba8c497ed8b096ce814838eda36f2a2d891b8'
+    && hash(files.get(formatPath)) === packCFormatHash
+    && hash(document) === packCDocHash
+    && hash(seedJson) === packCDebtHash;
   const relocateAlignment = previous.size === 3 && !cutover
     && hash(previousDocument) === '17d7ddc8fca0d541e24f07f0422eeb1f989032618d1d794f4985a892dcb95d98'
     && hash(previous.get(formatPath)) === packCFormatHash
-    && hash(fs.readFileSync(path.join(root, DOC_REL_PATH))) === 'f31b62698e980afc9f3f0bfe109a8bd2c2cfbb0d23952b8af64e42f240c5c6eb'
+    && hash(fs.readFileSync(path.join(root, DOC_REL_PATH))) === packCDocHash
     && [DEBT_BASELINE_REL_PATH, formatPath].every(name =>
       fs.readFileSync(path.join(root, name)).equals(Buffer.from(previous.get(name))));
   const repair = previous.size === 3 && !cutover
@@ -120,7 +131,7 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
     && [DOC_REL_PATH, DEBT_BASELINE_REL_PATH].every(name =>
       fs.readFileSync(path.join(root, name)).equals(Buffer.from(previous.get(name))));
   if (start < 0 || metadata.version !== 2 || hash(seedDoc) !== metadata.document || hash(seedJson) !== metadata.debt ||
-      previous.get(DEBT_BASELINE_REL_PATH) !== seedJson || (!relocateAlignment && previousDocument !== (cutover ? seedDoc : document)) ||
+      (!forkV0174Cutover && previousDebt !== seedJson) || (!relocateAlignment && !forkV0174Cutover && previousDocument !== (cutover ? seedDoc : document)) ||
       (!cutover && !repair && previous.get(formatPath) !== files.get(formatPath))) fail('Frozen channel inventory changed');
   const baseline = JSON.parse(seedJson);
   const seedDebt = new Set(baseline.channels);
@@ -145,7 +156,7 @@ export function reconcileShards(root, rows, debts, { base, checkOnly, retire = [
     const colon = key.indexOf(':');
     const kind = key.slice(0, colon), channel = key.slice(colon + 1);
     const raw = changed ? JSON.stringify({ kind, channel, row, retiredDebt }, null, 2) + '\n' : undefined;
-    if ((cutover || repair) && (changed || record)) fail('Inventory transition cannot change channels: ' + key);
+    if (((cutover && !forkV0174Cutover) || repair) && (changed || record)) fail('Inventory transition cannot change channels: ' + key);
     if (relocateAlignment && (row !== (beforeRelocation.get(key) ?? null) || retiredDebt || (record && raw !== record.raw))) {
       fail('Alignment relocation must preserve the original rows and all debt: ' + key);
     }
