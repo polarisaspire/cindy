@@ -1,12 +1,17 @@
 /// <reference lib="dom" />
+import type { TransportCloseReceipt } from './client.js';
 import { MAX_FRAME_BYTES } from './protocol.js';
 import type { DirectRuntime, DirectRuntimeEvents, DirectRuntimeSession, DirectRuntimeCloseReason } from './directNegotiation.js';
 import { filterDirectSdp, isBlockedDirectAddress } from './directCandidatePolicy.js';
 
 export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () => void): DirectRuntime {
-  return { create(_id: string, events: DirectRuntimeEvents): DirectRuntimeSession {
+  return { create(_id: string, events: DirectRuntimeEvents): DirectRuntimeSession & Partial<TransportCloseReceipt> {
     const pc = new RTCPeerConnection({ iceServers: [] });
     const closePeer = observe?.(pc) ?? (() => pc.close());
+    let confirm!: () => void;
+    let refuse!: (error: Error) => void;
+    const executorClosed = observe ? undefined : new Promise<void>((resolve, reject) => { confirm = resolve; refuse = reject; });
+    void executorClosed?.catch(() => {});
     let dc: RTCDataChannel | undefined;
     let closed = false;
     let receiveBytes = 0;
@@ -26,7 +31,14 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
       if (iceTransport) iceTransport.onselectedcandidatepairchange = null;
       parts = [];
       dc?.close();
-      closePeer();
+      try {
+        closePeer();
+      } finally {
+        if (executorClosed) {
+          if (pc.signalingState === 'closed') confirm();
+          else refuse(new Error('DISCONNECT_UNVERIFIED'));
+        }
+      }
       events.closed(reason);
     };
     const selectedPathAllowed = () => {
@@ -118,6 +130,7 @@ export function createDirectRtcRuntime(observe?: (pc: RTCPeerConnection) => () =
       return filterDirectSdp(pc.localDescription.sdp);
     };
     return {
+      executorClosed,
       async offer() {
         bind(pc.createDataChannel('device-link-v1', { ordered: true }));
         return gather(await pc.createOffer());

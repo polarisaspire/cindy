@@ -2,7 +2,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
+import { createQueuedAcceptedCallbacks, type QueuedAcceptedCallbackContext } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
   formatOrcaCommunicationMessage,
@@ -12,13 +12,14 @@ import {
   shouldSendOrcaReportNotice,
   type OrcaReportOutcome,
 } from '@cindy/orca-workflow';
+import { AUTO_REVIEW_LEAD_REVOKED } from '@cindy/maker-shared/auto-review-intent';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_SOURCE_CONTENT,
   AUTO_REVIEW_USER_INTENT,
   appendAutoReviewUserIntent,
 } from '@cindy/maker-core';
-import { restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
+import { restoreDelegatedAutoReviewIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import { verifiedOwnerRequestText, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import type { AgentKind, EngineKind, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
 
@@ -148,6 +149,7 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'WORKTREE_UNAVAILABLE'
         | 'DELIVERY_UNKNOWN'
         | 'PERMISSION_DENIED'
+        | 'REQUEST_CANCELLED'
         | 'INTERNAL';
       message: string;
     };
@@ -270,7 +272,7 @@ export interface OrcaInterAgentDispatcher {
   ) => Promise<DispatchOrcaInterAgentMessageResult>;
   registerQueuedOrcaInterAgentAcceptedCallback: (
     clientId: string,
-    accepted: () => void | Promise<void>,
+    accepted: (context?: QueuedAcceptedCallbackContext) => void | Promise<void>,
     rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
     commit?: () => void | Promise<void>,
   ) => void;
@@ -1069,11 +1071,12 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   const autoReviewUserText = params.autoReviewUserText ?? { kind: 'delegated-continuation' as const };
   let turnChangeSetStarted = false;
   let rejected = false;
-  const humanIntent = restoreAutoReviewUserIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
+  const humanIntent = restoreDelegatedAutoReviewIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
+  const leadRevoked = typeof humanIntent === 'object' && humanIntent[AUTO_REVIEW_LEAD_REVOKED] !== undefined;
   const verifiedText = typeof autoReviewUserText === 'string'
     ? autoReviewUserText
     : verifiedOwnerRequestText(autoReviewUserText);
-  const autoReviewIntent = verifiedText !== undefined
+  const autoReviewIntent = !leadRevoked && verifiedText !== undefined
     ? appendAutoReviewUserIntent(humanIntent, verifiedText)
     : humanIntent;
   const pendingHandoff = await deps.peekPendingHandoff?.(session.id);
