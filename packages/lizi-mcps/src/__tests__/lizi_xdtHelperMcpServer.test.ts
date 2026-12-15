@@ -1265,6 +1265,7 @@ describe("cindy_helper MCP server", () => {
         title: undefined,
         useWorktree: undefined,
         workingDir: undefined,
+        signal: expect.any(AbortSignal),
       });
       restricted = true;
       const restrictedEntries = await client.listTools();
@@ -1442,6 +1443,7 @@ describe("cindy_helper MCP server", () => {
     const server = createXdtHelperMcpServer(
       {
         sessionControl: {
+          controlSession: vi.fn(),
           updateQueuedMessage: vi.fn(async ({ queuedMessageId }) => ({
             ok: true as const,
             queuedMessageId,
@@ -1527,6 +1529,7 @@ describe("cindy_helper MCP server", () => {
       );
       const names = (discovered.tools as Array<{ name: string }>).map((tool) => tool.name);
       expect(names).toEqual(expect.arrayContaining([
+        "control_session",
         "update_session_queued_message",
         "cancel_session_queued_message",
         "steer_session_queued_message",
@@ -1536,6 +1539,15 @@ describe("cindy_helper MCP server", () => {
         "get_session_runtime",
         "set_session_runtime",
       ]));
+      const detail = parsePayload(await client.callTool({
+        name: "list_tools", arguments: { name: "control_session" },
+      }));
+      expect(detail.tool).toMatchObject({
+        description: expect.stringMatching(/compact.*Pi.*instructions/),
+        inputSchema: { properties: {
+          instructions: { description: expect.stringMatching(/compact.*Pi.*Codex.*省略/) },
+        } },
+      });
     } finally {
       await client.close();
       await server.close();
@@ -2731,6 +2743,7 @@ describe('cindy_helper groups progressive tools', () => {
           message_id: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          as_teammate: true,
         }),
       ).toMatchObject({
         ok: true,
@@ -2739,6 +2752,7 @@ describe('cindy_helper groups progressive tools', () => {
           messageId: SAMPLE_MSG_ID,
           emoji: '🎉',
           present: false,
+          asTeammate: true,
         },
       });
 
