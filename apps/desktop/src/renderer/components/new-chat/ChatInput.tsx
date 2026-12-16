@@ -68,6 +68,7 @@ import {
 } from './composerVim';
 import { Badge } from '@/components/ui/badge';
 import { isVimHintsActive, useVimModeEnabled } from '@/lib/vimModePreference';
+import { ComposerEscapePassthrough } from './composerEscape';
 import { scrollMainPane } from '@/lib/vimiumHints';
 import { useVoiceProcessingIndicator } from '../../voice-input/useVoiceProcessingIndicator';
 import { EmptyDocSelectionGuard } from './EmptyDocSelectionGuard';
@@ -576,7 +577,7 @@ function isVoiceInputIdleLike(state: VoiceInputState): boolean {
 
 export type SessionModelPick = (pick: {
   agent: AgentKind;
-  providerId: string;
+  providerId: string | null;
   modelId: string;
   effort?: Effort;
   fastMode?: boolean | 'ultrafast';
@@ -2008,6 +2009,7 @@ export function ChatInput({
       GhostCommandDecoration,
       SlashCommandDecoration,
       QuickStartPillMark,
+      ComposerEscapePassthrough,
     ],
     editorProps: {
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
@@ -8064,7 +8066,7 @@ export function ChatInput({
     const pick: SessionModelPick = async ({ agent, providerId, modelId, effort, fastMode: targetFastMode, agentDeviceId: targetAgentDeviceId }) => {
       const targetLocation = targetAgentDeviceId === undefined ? effectiveAgentDeviceId : targetAgentDeviceId;
       const crossLocation = targetLocation !== effectiveAgentDeviceId;
-      if (crossLocation) {
+      if (crossLocation || providerId === null) {
         if (!sessionAgentSwitchSupported || remoteHostId) return false;
         return performAgentSwitchRef.current(agent, modelId, providerId, {
           ...(effort ? { effort } : {}),

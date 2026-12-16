@@ -5,6 +5,7 @@ export interface CollectedModelDiscoveryPages {
   complete: boolean;
 }
 
+const MAX_MODELS = 10_000;
 const NEXT_HINT = /^(next.*|has_?(more|next).*|.*cursor.*|.*page_?token.*)$/i;
 const PAGE_COUNT = /^(total_?pages|page_?count|pages|last_?page|num_?pages)$/i;
 const TOTAL = /^(total|total_?count|total_?items|total_?results|count_?total)$/i;
@@ -45,9 +46,13 @@ export async function collectModelDiscoveryPagesWithStatus(
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
+  const openRouterIds = isOpenRouterModelsUrl(endpoint) ? new Set<string>() : undefined;
+  const recordId = openRouterIds && ((id: string) => {
+    if (openRouterIds.size < MAX_MODELS && id.trim()) openRouterIds.add(id);
+  });
   const append = (parsed: DiscoveredModel[]) => {
     for (const model of parsed) {
-      if (models.size >= 10_000) break;
+      if (models.size >= MAX_MODELS) break;
       const previous = models.get(model.id);
       models.set(model.id, previous ? {
         ...previous,
@@ -67,7 +72,7 @@ export async function collectModelDiscoveryPagesWithStatus(
   let complete = false;
   let allRowsValid = true;
   for (let count = 0; count < 100; count++) {
-    const parsed = parseModelsListResponse(page, endpoint);
+    const parsed = parseModelsListResponse(page, endpoint, recordId);
     if (!parsed) return count === 0 ? { models: null, complete: false } : partial();
     const record = page as { data?: unknown; models?: unknown; error?: unknown; error_code?: unknown };
     const raw = Array.isArray(page) ? page : Array.isArray(record.data) ? record.data
@@ -83,7 +88,8 @@ export async function collectModelDiscoveryPagesWithStatus(
     if (malformed && options.requireComplete) return partial();
     if (malformed) allRowsValid = false;
     append(parsed);
-    if (models.size >= 10_000) return partial();
+    const collected = openRouterIds?.size ?? models.size;
+    if (models.size >= MAX_MODELS || collected >= MAX_MODELS) return partial();
     if (!page || typeof page !== 'object' || Array.isArray(page)) { complete = true; break; }
     const data = page as Record<string, unknown>;
     const next = new URL(current);
@@ -101,7 +107,7 @@ export async function collectModelDiscoveryPagesWithStatus(
         break;
       }
       next.href = resolved.href;
-    } else if (data.has_more === true || hasUnfollowedPagination(data, models.size)) break;
+    } else if (data.has_more === true || hasUnfollowedPagination(data, collected)) break;
     else { complete = true; break; }
     if (visited.has(next.toString()) || count === 99) break;
     visited.add(next.toString());
