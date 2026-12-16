@@ -80,7 +80,13 @@ export async function collectModelDiscoveryPagesWithStatus(
     const malformed = (record.error != null && record.error !== '')
       || (record.error_code !== undefined && record.error_code !== 0)
       || raw.some(item => {
-        if (parseModelsListResponse({ data: [item] }, endpoint)?.length) return false;
+        let catalogId = '';
+        if (parseModelsListResponse({ data: [item] }, endpoint, id => { catalogId = id; })?.length) return false;
+        if (openRouterIds && catalogId.trim() && item && typeof item === 'object') {
+          const endpoints = (item as { endpoints?: unknown }).endpoints;
+          if (Array.isArray(endpoints) && endpoints.length > 0
+            && endpoints.every(entry => entry === '/api/v1/batches')) return false;
+        }
         return !(item && typeof item === 'object' && typeof item.name === 'string'
           && item.name.startsWith('models/') && Array.isArray(item.supportedGenerationMethods)
           && !item.supportedGenerationMethods.includes('generateContent'));
