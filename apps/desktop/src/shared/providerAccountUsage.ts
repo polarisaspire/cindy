@@ -1,3 +1,4 @@
+import type { MiniMaxPlanUsageSnapshot } from './minimaxPlanUsage';
 import { copilotUsageDashboard, type CopilotUsageSnapshot } from './copilotUsage';
 import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 import type { QianfanPersonalUsageSnapshot } from './qianfanPersonalUsage';
@@ -62,6 +63,7 @@ export type ProviderAccountUsageSnapshot =
   | QianfanPersonalUsageSnapshot
   | BailianCodingUsageSnapshot
   | MimoTokenPlanUsageSnapshot
+  | MiniMaxPlanUsageSnapshot
   | CopilotUsageSnapshot;
 
 export interface ZhipuCodingPlanWindow {
