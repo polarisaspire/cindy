@@ -1,9 +1,23 @@
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
-import { useRelayDataGeneration } from '@/device-link/useRelayDataGeneration';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { DeviceView } from '@cindy/device-link';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+} from '@/auth/authOwnerGeneration';
 import { useAuth } from '@/auth/AuthContext';
 import { DEVICE_LINK_API_BASE_URL } from '@/config/env';
+import {
+  getCachedDeviceDirectory,
+  getDeviceDirectorySnapshot,
+  putCachedDeviceDirectory,
+  subscribeDeviceDirectory,
+} from '@/device-link/deviceDirectoryCache';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import {
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import {
   collectMobileVoiceDictionaryHosts,
   patchMobileVoiceDictionaryHosts,
@@ -45,12 +59,34 @@ export function useSettingsDeviceDirectory(): {
   selfDeviceName: string | null;
 } {
   const auth = useAuth();
-  const directoryGeneration = useRelayDataGeneration(auth.accountGeneration);
   const { lastPresenceBatch, lastPresenceSnapshot } = useDeviceLink();
-  const [desktopDevices, setDesktopDevices] = useState<readonly MobileVoiceDictionaryHost[]>([]);
+  const cachedDirectory = useSyncExternalStore(
+    subscribeDeviceDirectory,
+    getDeviceDirectorySnapshot,
+    getDeviceDirectorySnapshot,
+  );
+  const relayGeneration = useSyncExternalStore(
+    subscribeSelfHostedRelayRoute,
+    getSelfHostedRelayRouteGeneration,
+    getSelfHostedRelayRouteGeneration,
+  );
+  const [desktopDevices, setDesktopDevices] = useState<readonly MobileVoiceDictionaryHost[]>(() =>
+    auth.isAuthenticated && cachedDirectory ? collectMobileVoiceDictionaryHosts([...cachedDirectory]) : [],
+  );
   const selfKey = auth.isAuthenticated && auth.deviceId ? selfDeviceNameKey(auth.accountGeneration, auth.deviceId) : null;
   const publishedName = usePublishedSelfDeviceName(selfKey);
-  useLayoutEffect(() => { setDesktopDevices([]); }, [directoryGeneration]);
+  const cachedSelfName =
+    auth.isAuthenticated && auth.deviceId && cachedDirectory
+      ? cachedDirectory.find((device) => device.deviceId === auth.deviceId)?.name?.trim() || null
+      : null;
+
+  useEffect(() => subscribeMobileAuthOwner(() => {
+    if (publishedSelfDeviceName) publish(null);
+  }), []);
+
+  useEffect(() => subscribeSelfHostedRelayRoute(() => {
+    if (publishedSelfDeviceName) publish(null);
+  }), []);
 
   useEffect(() => {
     if (!auth.isAuthenticated || !auth.deviceId) {
@@ -59,16 +95,29 @@ export function useSettingsDeviceDirectory(): {
       return;
     }
 
+    const seeded = getCachedDeviceDirectory();
+    if (seeded) {
+      setDesktopDevices(collectMobileVoiceDictionaryHosts([...seeded]));
+    } else {
+      setDesktopDevices([]);
+    }
     const selfDeviceId = auth.deviceId;
     const key = selfDeviceNameKey(auth.accountGeneration, selfDeviceId);
     const writesAtStart = selfDeviceNameWrites;
+    const owner = getMobileAuthOwner();
+    const capturedRelayGeneration = getSelfHostedRelayRouteGeneration();
     let cancelled = false;
     void auth.apiFetch<{ devices: DeviceView[] }>('/api/device-link/devices', {
       baseUrl: DEVICE_LINK_API_BASE_URL,
       timeoutMs: SETTINGS_DEVICE_TIMEOUT_MS,
     })
       .then((res) => {
-        if (cancelled) return;
+        if (
+          cancelled
+          || !isMobileAuthOwnerCurrent(owner)
+          || getSelfHostedRelayRouteGeneration() !== capturedRelayGeneration
+        ) return;
+        putCachedDeviceDirectory(owner, capturedRelayGeneration, res.devices);
         const self = res.devices.find((device) => device.deviceId === selfDeviceId);
         if (selfDeviceNameWrites === writesAtStart) publish(self?.name?.trim() ? { key, name: self.name.trim() } : null);
         setDesktopDevices(collectMobileVoiceDictionaryHosts(res.devices));
@@ -80,7 +129,8 @@ export function useSettingsDeviceDirectory(): {
     return () => {
       cancelled = true;
     };
-  }, [auth, directoryGeneration]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.isAuthenticated, auth.deviceId, auth.accountGeneration, auth.apiFetch, relayGeneration]);
 
   useEffect(() => {
     const snapshots = lastPresenceBatch?.length
@@ -94,5 +144,5 @@ export function useSettingsDeviceDirectory(): {
     );
   }, [lastPresenceBatch, lastPresenceSnapshot]);
 
-  return { desktopDevices, selfDeviceName: publishedName };
+  return { desktopDevices, selfDeviceName: publishedName ?? cachedSelfName };
 }

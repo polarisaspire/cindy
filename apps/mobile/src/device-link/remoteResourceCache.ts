@@ -1,9 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getSelfHostedRelayDataKey, getSelfHostedRelayRouteGeneration } from './selfHostedRelayRouting';
 import type { ChatActor } from '@/chat/chatServerClient';
 import { resolveRemoteText } from '@cindy/device-link';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { deviceDisplayName, knownMobileDeviceName } from './deviceName';
 import { isMobileRemoteCollectionSupported, normalizeRemoteCollectionItems, type ChatRowPreviewDescriptor, type HostedRemoteCollectionItem, type RemoteHomeCollection, type RemoteResourceHostTarget } from './remoteResources';
+import { getActiveSelfHostedRelay, getSelfHostedRelayRouteGeneration, subscribeSelfHostedRelayRoute } from './selfHostedRelayRouting';
 
 const PREFIX = 'cindy.remoteResources.v1.';
 const LEGACY_FAILURE_READ_PREFIX = 'cindy.groupFailureReads.v1.';
@@ -20,7 +21,8 @@ type Snapshot = { home: RemoteHomeCollection[]; items: Record<string, HostedRemo
 const empty = (): Snapshot => ({ home: [], items: {}, read: {}, readSequences: {} });
 const validSequence = (value: unknown): value is string => typeof value === 'string' && /^\d{1,30}$/.test(value);
 let epoch = 0;
-type PendingWrite = { expected: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
+let routeEpoch = 0;
+type PendingWrite = { expected: number; expectedRoute: number; change: (snapshot: Snapshot) => boolean; resolve: () => void };
 const writeQueues = new Map<string, { pending: PendingWrite[]; running: Promise<void> }>();
 const snapshots = new Map<string, Snapshot>();
 const unsaved = new Set<string>();
@@ -222,23 +224,29 @@ function normalize(raw: unknown): Snapshot {
   return out;
 }
 
-async function readSnapshot(userId: string): Promise<Snapshot> {
-  if (!userId) return empty();
-  const cached = snapshots.get(userId);
+async function readSnapshot(scope: string, allowRouteChange = false): Promise<Snapshot> {
+  if (!scope) return empty();
+  const cached = snapshots.get(scope);
   if (cached) return cached;
   const expected = epoch;
-  const raw = await AsyncStorage.getItem(PREFIX + userId).catch(() => null);
+  const expectedRoute = routeEpoch;
+  const raw = await AsyncStorage.getItem(PREFIX + scope).catch(() => null);
   let value = empty();
   try { if (raw && raw.length <= MAX_CHARS) value = normalize(JSON.parse(raw)); } catch { }
   if (epoch !== expected) return empty();
-  if (!snapshots.has(userId)) {
-    snapshots.set(userId, value);
+  if (routeEpoch !== expectedRoute) return allowRouteChange ? value : empty();
+  if (!snapshots.has(scope)) {
+    snapshots.set(scope, value);
     if (raw) emit();
   }
-  return snapshots.get(userId)!;
+  return snapshots.get(scope)!;
 }
 
-const peerCacheKey = (userId: string) => userId ? JSON.stringify([userId, getSelfHostedRelayDataKey()]) : '';
+const peerCacheKey = (userId: string): string => {
+  if (!userId) return '';
+  const relay = getActiveSelfHostedRelay();
+  return relay ? `${userId}.${coldStartRelayKey(relay)}` : userId;
+};
 const isAccountReadDevice = (deviceId: string) => !deviceId;
 const deviceCacheKey = (userId: string, deviceId: string) => isAccountReadDevice(deviceId) ? userId : peerCacheKey(userId);
 function withPeerSnapshot(account: Snapshot | undefined, peer: Snapshot | undefined): Snapshot {
@@ -251,7 +259,12 @@ function withPeerSnapshot(account: Snapshot | undefined, peer: Snapshot | undefi
 }
 export async function readRemoteResourceSnapshot(userId: string): Promise<Snapshot> {
   const expected = getSelfHostedRelayRouteGeneration();
-  const [account, peer] = await Promise.all([readSnapshot(userId), readSnapshot(peerCacheKey(userId))]);
+  const peerKey = peerCacheKey(userId);
+  if (peerKey === userId) {
+    const account = await readSnapshot(userId);
+    return withPeerSnapshot(account, expected === getSelfHostedRelayRouteGeneration() ? account : undefined);
+  }
+  const [account, peer] = await Promise.all([readSnapshot(userId), readSnapshot(peerKey)]);
   return withPeerSnapshot(account, expected === getSelfHostedRelayRouteGeneration() ? peer : undefined);
 }
 export const peekRemoteResourceSnapshot = (userId: string): Snapshot | undefined => {
@@ -462,7 +475,8 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
       });
       if (valid.length === 0) continue;
       const expected = valid[0].expected;
-      const snapshot = await readSnapshot(userId);
+      const expectedRoute = valid[0].expectedRoute;
+      const snapshot = await readSnapshot(userId, true);
       while (queue.pending.length > 0 && queue.pending[0].expected === expected) {
         valid.push(queue.pending.shift()!);
       }
@@ -475,13 +489,14 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
         if (item.change(snapshot)) changed = true;
       }
       if (changed || unsaved.has(userId)) {
-        if (changed) emit();
+        if (changed && expectedRoute === routeEpoch) emit();
+        const storageKey = PREFIX + userId;
         let saved = true;
         try {
-          await AsyncStorage.setItem(PREFIX + userId, serializeDiskSnapshot(snapshot));
+          await AsyncStorage.setItem(storageKey, serializeDiskSnapshot(snapshot));
         } catch { saved = false; }
         if (expected !== epoch) {
-          await AsyncStorage.removeItem(PREFIX + userId).catch(() => undefined);
+          await AsyncStorage.removeItem(storageKey).catch(() => undefined);
           for (const item of valid) item.resolve();
           continue;
         }
@@ -498,16 +513,17 @@ async function drainWriteQueue(userId: string, queue: { pending: PendingWrite[];
 function update(userId: string, change: (snapshot: Snapshot) => boolean): Promise<void> {
   if (!userId) return Promise.resolve();
   const expected = epoch;
+  const expectedRoute = routeEpoch;
   return new Promise<void>((resolve) => {
     let queue = writeQueues.get(userId);
     if (!queue) {
-      const pending: PendingWrite[] = [{ expected, change, resolve }];
+      const pending: PendingWrite[] = [{ expected, expectedRoute, change, resolve }];
       const created = { pending, running: Promise.resolve() };
       writeQueues.set(userId, created);
       created.running = drainWriteQueue(userId, created);
       queue = created;
     } else {
-      queue.pending.push({ expected, change, resolve });
+      queue.pending.push({ expected, expectedRoute, change, resolve });
     }
   });
 }
@@ -650,11 +666,19 @@ export function cachedBotItem(userId: string, collectionId: string, deviceId: st
     && item.ref.kind === 'bot' && item.ref.id === botId)?.item ?? null;
 }
 export async function clearRemoteResourceCache(): Promise<void> {
-  epoch += 1; snapshots.clear(); unsaved.clear(); emit();
+  epoch += 1; snapshots.clear(); unsaved.clear(); followIndex = null; emit();
   await Promise.allSettled([...writeQueues.values()].map((queue) => queue.running));
   const keys = await AsyncStorage.getAllKeys().catch(() => []);
   await AsyncStorage.multiRemove(keys.filter((key) => key.startsWith(PREFIX) || key.startsWith(LEGACY_FAILURE_READ_PREFIX))).catch(() => undefined);
 }
+
+subscribeSelfHostedRelayRoute(() => {
+  routeEpoch += 1;
+  snapshots.clear();
+  unsaved.clear();
+  followIndex = null;
+  emit();
+});
 
 export const forgetRemoteResource = async (userId: string, resourceId: string) => {
   const remove = (s: Snapshot): boolean => {
@@ -683,5 +707,10 @@ export const forgetRemoteResource = async (userId: string, resourceId: string) =
     }
     return changed;
   };
-  await Promise.all([update(userId, remove), update(peerCacheKey(userId), remove)]);
+  const peerKey = peerCacheKey(userId);
+  if (peerKey === userId) {
+    await update(userId, remove);
+    return;
+  }
+  await Promise.all([update(userId, remove), update(peerKey, remove)]);
 };

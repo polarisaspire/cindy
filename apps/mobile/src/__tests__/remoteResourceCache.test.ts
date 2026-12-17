@@ -2,13 +2,35 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
 import { i18n } from '@/i18n';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 const disk = vi.hoisted(() => new Map<string, string>());
-const route = vi.hoisted(() => ({ key: 'official', generation: 0 }));
-vi.mock('@/device-link/selfHostedRelayRouting', () => ({
-  getSelfHostedRelayDataKey: () => route.key, getSelfHostedRelayRouteGeneration: () => route.generation,
+const route = vi.hoisted(() => ({
+  key: 'official',
+  generation: 0,
+  listeners: new Set<() => void>(),
 }));
-const peerDiskKey = () => 'cindy.remoteResources.v1.' + JSON.stringify(['alice', route.key]);
-const switchRoute = (key: string) => { route.key = key; route.generation++; };
+const relayForKey = (key: string) =>
+  key === 'official' ? null : { relayId: key, baseUrl: `https://${key}.example.test` };
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({
+  getActiveSelfHostedRelay: () => relayForKey(route.key),
+  getSelfHostedRelayDataKey: () => route.key,
+  getSelfHostedRelayRouteGeneration: () => route.generation,
+  subscribeSelfHostedRelayRoute: (listener: () => void) => {
+    route.listeners.add(listener);
+    return () => {
+      route.listeners.delete(listener);
+    };
+  },
+}));
+const peerDiskKey = () => {
+  const relay = relayForKey(route.key);
+  return relay ? `cindy.remoteResources.v1.alice.${coldStartRelayKey(relay)}` : 'cindy.remoteResources.v1.alice';
+};
+const switchRoute = (key: string) => {
+  route.key = key;
+  route.generation++;
+  route.listeners.forEach((listener) => listener());
+};
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
   getItem: vi.fn(async (key: string) => disk.get(key) ?? null),
   setItem: vi.fn(async (key: string, value: string) => { disk.set(key, value); }),
@@ -305,10 +327,12 @@ it('keeps official cloud membership and read positions available after switching
   expect(isRemoteResourceUnread('alice', '', 'cloud-room', 100, '10')).toBe(false);
   await markRemoteResourceRead('alice', '', 'cloud-room', 200, '20');
   switchRoute('official');
+  expect((await readCachedCloudHome('alice', 'global'))?.supported).toBe(true);
   expect(isRemoteResourceUnread('alice', '', 'cloud-room', 200, '20')).toBe(false);
 });
-it('does not attribute legacy account-only peer rows to the current route', async () => {
+it('does not attribute official account peer rows to a self-hosted relay route', async () => {
   disk.set('cindy.remoteResources.v1.alice', JSON.stringify({ items: { teammates: rows('home', 100) }, read: { '["home","writer"]': 100 } }));
+  switchRoute('relay-a');
   expect((await readRemoteResourceSnapshot('alice')).items).toEqual({});
   expect(isRemoteResourceUnread('alice', 'home', 'writer', 100, '1')).toBe(true);
 });
@@ -332,7 +356,7 @@ it('discards a late old-route disk result while queued writes remain on their ca
   const queued = cacheRemoteResourceItems('alice', 'teammates', rows('home', 200));
   switchRoute('official');
   await queued;
-  expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display.lastReplyAt).toBe(100);
+  expect((await readRemoteResourceSnapshot('alice')).items).toEqual({});
   expect(JSON.parse(disk.get(key) ?? '{}').items).toBeUndefined();
   switchRoute('relay-a');
   expect((await readRemoteResourceSnapshot('alice')).items.teammates[0].item.display.lastReplyAt).toBe(200);
