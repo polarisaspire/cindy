@@ -90,11 +90,13 @@ async function resolveArtifacts(
       ...[
         'Cargo.toml',
         'Cargo.lock',
+        'src/clipboard.rs',
         'src/desktop.rs',
         'src/editable.rs',
         'src/main.rs',
         'src/mute.rs',
         'src/privacy.rs',
+        'src/standby.rs',
         'src/selection.rs',
         'src/verify.rs',
       ].map((file) => path.join('windows-input', file)),
