@@ -84,7 +84,7 @@ import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
-import { buildMacOSUpdateScript } from './updateScriptMacOS';
+import { handoffMacOSUpdate, MacUpdateHandoffError } from './updateMacOSHandoff';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
 import {
   checkDebianManagedInstallation,
@@ -180,6 +180,7 @@ const STARTUP_MANIFEST_TIMEOUT_MS = 8_000;
 
 let currentStatus: UpdateStatus = 'idle';
 let readyVersion: string | undefined;
+let interruptedMacUpdateVersion: string | undefined;
 let downloadingVersion: string | undefined;
 let readyFilePath: string | undefined;
 let readyChannelEpoch: number | undefined;
@@ -345,7 +346,8 @@ function canApplyUnattendedAppUpdateNow(): boolean {
 }
 
 function hasUserActionInstallBlocker(): boolean {
-  return lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
+  return (interruptedMacUpdateVersion !== undefined && interruptedMacUpdateVersion === readyVersion)
+    || lastErrorCode === WINDOWS_UPDATER_RUNTIME_MISSING_ERROR_CODE
     || lastErrorCode === LINUX_INSTALLATION_UNSUPPORTED_ERROR_CODE;
 }
 
@@ -813,7 +815,10 @@ function checkExistingPatch(): {
   }
 
   const attempts = patchInfo.applyAttempts ?? 0;
-  if (attempts >= 3) {
+  if (process.platform === 'darwin' && attempts > 0) {
+    interruptedMacUpdateVersion = patchInfo.version;
+    log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
+  } else if (attempts >= 3) {
     log.error(
       'Patch v%s failed to apply %d times — giving up, clearing patch',
       patchInfo.version, attempts,
@@ -1359,6 +1364,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
       requireRelogin,
       enableBeta: channelEnableBetaAtStart,
       ...(getForkUpdateRepository() ? { forkRepository: getForkUpdateRepository() } : {}),
+      ...(interruptedMacUpdateVersion === latestVersion ? { applyAttempts: 1 } : {}),
       ...(targetArch ? { targetArch } : {}),
     });
     if (requireRelogin) {
@@ -1422,8 +1428,8 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 
 function handleApplyFailure(reason: string): void {
   cancelStartupUpdateMarkers();
-  log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
-  removePatchInfo();
+  log.error('Update apply failed (reason=%s), notifying renderer', reason);
+  if (!reason.startsWith('mac_handoff_')) removePatchInfo();
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
@@ -1563,13 +1569,9 @@ function forceQuit(): void {
   process.exit(0);
 }
 
-function prepareMacOSUpdate(zipPath: string): StartUpdater {
+function prepareMacOSUpdate(zipPath: string): () => Promise<void> {
   const appPath = path.dirname(path.dirname(path.dirname(app.getAppPath())));
   const appName = path.basename(appPath, '.app');
-  const tmpDir = os.tmpdir();
-  const ts = Date.now();
-  const extractDir = path.join(tmpDir, `xdt-maker-update-${ts}`);
-  const scriptPath = path.join(tmpDir, `xdt-maker-update-${ts}.sh`);
   const lockFilePath = getUpdateLockPath();
   const logDir = path.join(app.getPath('userData'), 'logs');
   fs.mkdirSync(logDir, { recursive: true });
@@ -1588,21 +1590,18 @@ function prepareMacOSUpdate(zipPath: string): StartUpdater {
     log.error('pre-update stat failed:', err);
   }
 
-  const script = buildMacOSUpdateScript({
-    pid, appPath, appName, extractDir, zipPath, lockFilePath, scriptPath, logPath,
-  });
-
-  fs.writeFileSync(scriptPath, script, { mode: 0o755 });
-
-  return () => spawn('/bin/bash', [scriptPath], {
-    detached: true,
-    stdio: 'ignore',
-  });
+  return () => handoffMacOSUpdate({ pid, appPath, appName, zipPath, lockFilePath, logPath });
 }
 
-function executeUpdateMacOS(zipPath: string): void {
-  const start = prepareMacOSUpdate(zipPath);
-  start().unref();
+async function executeUpdateMacOS(zipPath: string): Promise<void> {
+  try {
+    await prepareMacOSUpdate(zipPath)();
+  } catch (err) {
+    interruptedMacUpdateVersion = readyVersion;
+    handleApplyFailure(`mac_handoff_${err instanceof MacUpdateHandoffError ? err.stage : 'prepare'}`);
+    return;
+  }
+  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
   forceQuit();
 }
 
@@ -1994,7 +1993,7 @@ async function executeRelaunchUnguarded(
   if (readyVersion) {
     cancelStartupBinaryUpdateCheck = writeStartupBinaryUpdateMarker(app.getPath('userData'), readyVersion);
   }
-  prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
+  if (process.platform !== 'darwin') prepareRemoteDaemonForDesktopUpgrade(readyVersion ?? app.getVersion());
 
   switch (process.platform) {
     case 'win32':
@@ -2002,7 +2001,7 @@ async function executeRelaunchUnguarded(
       break;
     case 'darwin':
       incrementApplyAttempts();
-      executeUpdateMacOS(readyFilePath);
+      await executeUpdateMacOS(readyFilePath);
       break;
     case 'linux':
       executeUpdateLinux(readyFilePath, linuxInstallation);
@@ -2074,12 +2073,12 @@ export async function prepareBetaRelease(): Promise<{ version: string; schema: n
   }
 }
 
-function prepareReleaseUpdater(release: PreparedBetaRelease): StartUpdater {
+function prepareReleaseUpdater(release: PreparedBetaRelease): () => Promise<void> {
   if (process.platform === 'darwin') return prepareMacOSUpdate(release.file);
   if (process.platform === 'win32') {
     const start = prepareWindowsUpdate(release.file, resolvedRelaunchTheme);
     if (typeof start !== 'function') throw new Error(start);
-    return start;
+    return () => startReleaseUpdater(start);
   }
   if (process.platform === 'linux') {
     const installation = findLinuxUserInstallation(app.getPath('exe'), os.homedir(), process.getuid?.() ?? -1);
@@ -2087,7 +2086,7 @@ function prepareReleaseUpdater(release: PreparedBetaRelease): StartUpdater {
       : !hasLinuxPkexec()) throw new Error('release_unsupported');
     const start = prepareLinuxUpdate(release.file, installation, release.version, release.sha256, release.size);
     if (typeof start !== 'function') throw new Error(start);
-    return start;
+    return () => startReleaseUpdater(start);
   }
   throw new Error('release_unsupported');
 }
@@ -2163,8 +2162,9 @@ export async function installBetaRelease(
     await assertReleaseIdle();
     assertUnchanged();
     isRelaunching = true;
-    prepareRemoteDaemonForDesktopUpgrade(version);
-    await startReleaseUpdater(start);
+    if (process.platform !== 'darwin') prepareRemoteDaemonForDesktopUpgrade(version);
+    await start();
+    if (process.platform === 'darwin') prepareRemoteDaemonForDesktopUpgrade(version);
   } catch (err) {
     isRelaunching = false;
     await clearSubagentLaunchFence();

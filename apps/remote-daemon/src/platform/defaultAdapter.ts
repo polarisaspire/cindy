@@ -1,3 +1,4 @@
+import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -37,6 +38,7 @@ import {
 import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
 import { WindowsHostMute } from './windowsMute.js';
 import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
+import { WindowsSessionPrivacy } from './windowsPrivacy.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -181,6 +183,8 @@ export function buildMacOsH264CaptureArgs(
   return args;
 }
 
+const WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED = false;
+
 export interface DefaultPlatformAdapterOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -294,6 +298,7 @@ export function createDefaultPlatformAdapter(
     },
   });
 
+  const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
   return {
     platform,
     ...(platform === 'win32'
@@ -305,6 +310,15 @@ export function createDefaultPlatformAdapter(
           ),
         }
       : {}),
+    ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
+      ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
+      : {}),
+    ...(clipboardBinary ? {
+      clipboard: createWindowsClipboard(
+        clipboardBinary, events => nativeInput.inject(events), undefined, undefined, undefined,
+        options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
+      ),
+    } : {}),
     canCapture: async () => {
       if (platform === 'darwin') {
         const binary = resolveMacCapture();
