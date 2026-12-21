@@ -78,7 +78,6 @@ export type SendToWorkerResult =
       targetLastUserSendAt: string | null;
       queuedMessageId?: string;
       steerFallbackReason?: OrcaSteerFallbackReason;
-      queueHeld?: boolean;
       supersededFailureNotices?: WithdrawnFailureNotice[];
     }
   | {
@@ -154,7 +153,6 @@ export type DispatchWorkerTaskResult =
       targetLastUserSendAt: string | null;
       queuedMessageId: string;
       steerFallbackReason?: OrcaSteerFallbackReason;
-      queueHeld?: boolean;
     }
   | {
       dispatched: false;
@@ -377,6 +375,7 @@ export function evaluateOrcaDeliveryScope(input: {
   clearedAtAtCapture: number | null;
   persistedAtCapture: OrcaDeliveryPermissionBaseline | null;
   liveAtCapture: OrcaDeliveryPermissionBaseline | null;
+  allowColdStartupLead?: boolean;
   row: OrcaDeliverySessionRowSnapshot | null;
   live: OrcaDeliveryLiveSnapshot | null;
 }): OrcaDeliveryVerdict {
@@ -387,9 +386,10 @@ export function evaluateOrcaDeliveryScope(input: {
     const permission = live.stablePermissionModeState;
     const plan = live.stablePlanModeState;
     if (!permission?.mode || !plan) return 'permissions-changing';
-    if (!input.liveAtCapture
-      || permission.mode !== input.liveAtCapture.mode
-      || plan.enabled !== input.liveAtCapture.planEnabled) return 'permissions-changed';
+    const persisted = input.persistedAtCapture;
+    const baseline = input.liveAtCapture ?? (input.allowColdStartupLead && persisted
+      && row.permissionMode === persisted.mode && row.planModeEnabled === persisted.planEnabled ? persisted : null);
+    if (!baseline || permission.mode !== baseline.mode || plan.enabled !== baseline.planEnabled) return 'permissions-changed';
     return 'ok';
   }
   if (!input.persistedAtCapture
@@ -400,7 +400,7 @@ export function evaluateOrcaDeliveryScope(input: {
 
 export interface OrcaTeamServiceDeps {
   captureControlAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
-  captureDeliveryAuthority?(leadSessionId: string): Promise<() => Promise<void>>;
+  captureDeliveryAuthority?(leadSessionId: string, startupContinuation?: true): Promise<() => Promise<void>>;
   getWorkerLinkBySessionId(workerSessionId: string): Promise<OrcaWorkerLinkSnapshot | null>;
   getWorkerLinkByWorkerId(workerId: string): Promise<OrcaWorkerLinkSnapshot | null>;
   listWorkersByLead(leadSessionId: string): Promise<OrcaWorkerRecordSnapshot[]>;
@@ -480,9 +480,8 @@ export interface OrcaTeamServiceDeps {
   }>;
   getWorkerQueuePaused(sessionId: string): boolean;
   getActiveInputClientId?(sessionId: string): string | null;
-  getWorkerQueueHeld(sessionId: string): boolean;
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
-  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
   sendAutoBridgeToLead(
     leadSessionId: string,
     message: string,
@@ -592,6 +591,7 @@ export interface OrcaTeamService {
   }): Promise<HoldWorkerQueuedMessageResult>;
   releaseOwnQueueHold(params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
@@ -1156,7 +1156,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       dispatchMeta: params.dispatchMeta,
       assertCurrent,
       initialTask: true,
-      assertDeliveryCurrent: await deps.captureDeliveryAuthority?.(link.leadSessionId),
+      assertDeliveryCurrent: await deps.captureDeliveryAuthority?.(link.leadSessionId, params.hostContinuation ? true : undefined),
     });
     return mapNormalDispatchResult(target, execution);
   }
@@ -1194,7 +1194,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         targetLastUserSendAt: result.targetLastUserSendAt,
         queuedMessageId: result.clientId,
         ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
-        ...(deps.getWorkerQueueHeld(target.sessionId) ? { queueHeld: true } : {}),
       };
     }
     return {
@@ -1568,7 +1567,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             ...(dispatchResult.steerFallbackReason
               ? { steerFallbackReason: dispatchResult.steerFallbackReason }
               : {}),
-            ...(dispatchResult.queueHeld ? { queueHeld: true } : {}),
           }
         : {}),
       ...(await supersededNotices()),
@@ -2031,7 +2029,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       authorize: (entry) => authorizeOrcaQueueItem(entry, params.queuedMessageId, ownQueue),
     });
     if (!controlled.ok) return mapWorkerQueueControlFailure(controlled, ownQueue);
-    deps.log.info('orca queue stop point set', {
+    deps.log.info('orca queued message paused', {
       targetSessionId: target.sessionId,
       ownQueue,
       queuedMessageId: params.queuedMessageId,
@@ -2045,11 +2043,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   async function releaseOwnQueueHold(params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure> {
     const assertCurrent = await deps.captureControlAuthority?.(params.callerLeadSessionId);
     const controlled = await queueControl.releaseHold({
       beforeMutation: assertCurrent,
       sessionId: params.callerLeadSessionId,
+      ...(params.queuedMessageId !== undefined ? { queuedMessageId: params.queuedMessageId } : {}),
     });
     if (!controlled.ok) return mapWorkerQueueControlFailure(controlled, true);
     return { ok: true, released: true };
@@ -2194,7 +2194,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       return {
         ok: false,
         errorCode: 'QUEUE_HAS_HELD',
-        message: 'one of the messages to merge is the queue stop point; resume it before merging',
+        message: 'one of the messages to merge is paused; resume it before merging',
         messages: current.ok ? current.messages : [],
       };
     }
