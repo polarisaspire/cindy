@@ -155,7 +155,8 @@ export function syncDiscoveredCustomProviderModels(
   discoveryUrl?: string,
 ): { models: ProviderRuntimeModelConfig[]; addedIds: string[] } {
   let prior = existing;
-  if (discoveryUrl && isOpenRouterModelsUrl(discoveryUrl)) {
+  const openRouterCatalog = !!discoveryUrl && isOpenRouterModelsUrl(discoveryUrl);
+  if (openRouterCatalog) {
     const actual = new Map(discovered.map(model => [model.id, model]));
     const canonicalId = (model: ProviderRuntimeModelConfig) => {
       if (actual.has(model.id) || !model.discoveredMetadata || model.nameExplicit || model.route || model.piApi || !model.id.startsWith('anthropic/')) return model.id;
@@ -173,7 +174,12 @@ export function syncDiscoveredCustomProviderModels(
     prior = [...normalized.values()];
   }
   const returnedIds = new Set(discovered.filter(model => model.id && model.name).map(model => model.id));
-  const models = mergeDiscoveredRuntimeModels(prior.filter(model => returnedIds.has(model.id)), discovered);
+  const models = mergeDiscoveredRuntimeModels(
+    prior.filter(model => returnedIds.has(model.id)),
+    discovered,
+    false,
+    openRouterCatalog,
+  );
   const known = new Set(existing.map((model) => model.id));
   return {
     models,
