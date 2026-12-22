@@ -19,7 +19,7 @@ import {
 import type { ModelGroupInnerQuota } from './pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupResolveLimits, type ModelGroupResolverDeps } from './resolver.js';
 import { clearModelGroupAlignments, readModelGroupBindingForDispatch, readModelGroupSessionBinding } from './sessionBindings.js';
-import type { SourceCatalogAccount } from './sourceRoutes.js';
+import { augmentRouteWithSameAccountRemoteFailovers, type SourceCatalogAccount } from './sourceRoutes.js';
 import { createSshModelGroupSupport } from './sshFilter.js';
 import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './store.js';
 import {
@@ -117,6 +117,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   } | null = null;
   let remoteReading: { scope: string; promise: Promise<void>; invalidated: boolean } | null = null;
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
+  let publishedCatalog: { scope: string; catalog: Parameters<typeof setModelGroupSourceCatalog>[0] } | null = null;
   let refreshing: Promise<boolean> | null = null;
   let refreshedAt = 0;
   let localRefreshSucceeded = false;
@@ -127,7 +128,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     if (lastLocal?.scope !== scope) return;
     const { views, pluginEngines } = lastLocal;
     const localAccounts = ports.localAccounts ? ports.localAccounts(views, pluginEngines) : undefined;
-    setModelGroupSourceCatalog({
+    const catalog: Parameters<typeof setModelGroupSourceCatalog>[0] = {
       views,
       ...(localAccounts && localAccounts.size > 0 ? { localAccounts } : {}),
       pluginEngines,
@@ -139,7 +140,17 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       available: (candidate, locationViews, agents) => (candidate.agentKind === 'acp'
         ? true
         : isPluginModelPickerRouteAvailable({ ...candidate, agentKind: candidate.agentKind, effort: '', fastMode: false }, locationViews as ProviderView[], agents)),
-    }, retryOnDisplay);
+    };
+    publishedCatalog = { scope, catalog };
+    setModelGroupSourceCatalog(catalog, retryOnDisplay);
+  }
+
+  function augmentFailoverRoute(
+    route: Parameters<typeof augmentRouteWithSameAccountRemoteFailovers>[0],
+    config: Parameters<typeof augmentRouteWithSameAccountRemoteFailovers>[2],
+  ) {
+    const catalog = publishedCatalog?.scope === ports.scope() ? publishedCatalog.catalog : null;
+    return augmentRouteWithSameAccountRemoteFailovers(route, catalog, config);
   }
 
   function refreshLocalPluginEngines(): void {
@@ -352,6 +363,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     pricing: ports.pricing ? () => ports.pricing!() : undefined,
     sshFilter,
     sshCodexViews,
+    augmentFailoverRoute,
   });
 
   const switchOfferDeps = {
@@ -360,10 +372,11 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     isShared: (sessionId: string) => ports.isShared(sessionId),
     hasGoal: (sessionId: string) => ports.hasGoal(sessionId),
     config: readModelGroupsConfigForSelected,
+    augmentFailoverRoute,
     candidateFacts: (
       route: Parameters<typeof resolver.candidateFacts>[0],
       context?: ModelGroupResolveRequest['context'],
-      options?: { sshHostId?: string; cachedQuota?: boolean; freshQuota?: boolean },
+      options?: Parameters<typeof resolver.candidateFacts>[2],
     ) => resolver.candidateFacts(route, context, { ...options, freshQuota: options?.freshQuota ?? true }),
     ...(ports.taskAccount ? { readTaskAccount: ports.taskAccount } : {}),
     ...(ports.readProviderGroupBinding ? { readProviderGroupBinding: ports.readProviderGroupBinding } : {}),
@@ -412,6 +425,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           await refreshAutoModelGroupRoutes({ waitRemote: waitedForRemote });
           return readModelGroupsConfigForSelected();
         },
+        augmentFailoverRoute,
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
         pickWithRouteState: (input) => resolver.pickWithRouteState(input),
         now,
@@ -421,7 +435,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       turn,
     );
     const first = await runEvaluate();
-    if (first.action === 'keep' && first.reason === 'route-missing' && !waitedForRemote) {
+    if (first.action === 'keep' && (first.reason === 'route-missing' || first.reason === 'no-alternative') && !waitedForRemote) {
       return runEvaluate(true);
     }
     return first;
@@ -445,6 +459,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
           await refreshAutoModelGroupRoutes({ waitRemote: waitedForRemote });
           return readModelGroupsConfigForSelected();
         },
+        augmentFailoverRoute,
         candidateFacts: (route, context, options) => resolver.candidateFacts(route, context, options),
         resolve: (resolveRequest, limits) => resolver.resolve(resolveRequest, limits),
         now,
@@ -452,7 +467,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
       request,
     );
     const first = await runResolve();
-    if (first.kind === 'missing' && !waitedForRemote) {
+    if ((first.kind === 'missing' || first.kind === 'unavailable') && !waitedForRemote) {
       return runResolve(true);
     }
     return first;
@@ -496,6 +511,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     remoteCatalogs = null;
     remoteReading = null;
     lastLocal = null;
+    publishedCatalog = null;
     refreshing = null;
     refreshedAt = 0;
     localRefreshSucceeded = false;
