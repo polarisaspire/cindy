@@ -82,6 +82,17 @@ export async function collectModelDiscoveryPagesWithStatus(
   const discoverOpenRouterImages = typeof optionsOrDiscoverOpenRouterImages === 'boolean'
     ? optionsOrDiscoverOpenRouterImages
     : optionsOrDiscoverOpenRouterImages.discoverOpenRouterImages !== false;
+  return collectCatalog(first, endpoint, fetchPage, requireComplete, discoverOpenRouterImages);
+}
+
+async function collectCatalog(
+  first: unknown,
+  endpoint: string,
+  fetchPage: (url: string) => Promise<unknown>,
+  requireComplete: boolean,
+  discoverOpenRouterImages: boolean,
+  supplementModality?: 'speech' | 'image',
+): Promise<CollectedModelDiscoveryPages> {
   const origin = new URL(endpoint);
   const visited = new Set([origin.toString()]);
   const models = new Map<string, DiscoveredModel>();
@@ -147,8 +158,11 @@ export async function collectModelDiscoveryPagesWithStatus(
     else if (typeof link === 'string' && link) {
       let resolved: URL;
       try { resolved = new URL(link, current); } catch { break; }
-      if (resolved.origin !== origin.origin || resolved.pathname !== origin.pathname || resolved.username || resolved.password) {
-        break;
+      if (resolved.origin !== origin.origin || resolved.pathname !== origin.pathname || resolved.username || resolved.password) break;
+      if (supplementModality) {
+        const filters = resolved.searchParams.getAll('output_modalities');
+        if (filters.length === 0) resolved.searchParams.set('output_modalities', supplementModality);
+        else if (filters.length !== 1 || filters[0] !== supplementModality) break;
       }
       next.href = resolved.href;
     } else if (data.has_more === true || hasUnfollowedPagination(data, collected)) break;
@@ -166,8 +180,8 @@ export async function collectModelDiscoveryPagesWithStatus(
       url.searchParams.set('output_modalities', modality);
       let supplement: CollectedModelDiscoveryPages;
       try {
-        supplement = await collectModelDiscoveryPagesWithStatus(
-          await fetchPage(url.href), url.href, fetchPage, { requireComplete, discoverOpenRouterImages },
+        supplement = await collectCatalog(
+          await fetchPage(url.href), url.href, fetchPage, requireComplete, discoverOpenRouterImages, modality,
         );
       } catch {
         complete = false;
