@@ -75,9 +75,10 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
 import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import type {
-  CustomProviderUpdateOptions,
-  CustomProviderUpdateResult,
+import {
+  MODEL_DISCOVERY_CONTEXT_CHANGED,
+  type CustomProviderUpdateOptions,
+  type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
 
 import {
@@ -3232,6 +3233,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             allowEmpty: true,
             ...((isGlmApiBase(rt.baseUrl) || isGlmPresetRoute(rt.baseUrl, rt.catalogPresetId)) && { refreshBatch }),
           });
+          if (r.detail === MODEL_DISCOVERY_CONTEXT_CHANGED) {
+            toast.error(t('settings.providers.models.refreshFailed'));
+            refetch();
+            return;
+          }
           if (r.glmFlashProbe === 'unavailable' && rt.models.some(hasGlmFlashDiscovery)) {
             rt.models = rt.models.map(clearGlmFlashDiscovery);
             flashAccessRevoked = true;
