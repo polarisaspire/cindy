@@ -3,14 +3,20 @@ import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/loca
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostProviderGroupCommandSources, HostProviderGroupCutoverPorts } from '../../../assembly/provider-group-command.js';
 import type { createHostGroupStorage, HostGroupWriterPolicy } from '../../../assembly/provider-group-storage.js';
+import { hostProviderGroupMemberLocator } from '../../../ipc-bindings/provider-group.js';
 import type { HostGroupScheduling, HostProviderGroupRuntime, HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
+import { readProviderGroupSessionPrefs } from './accountActions.js';
 import type { ProviderGroupCommandPorts } from './commandCore.js';
+import type { ProviderGroupHostInputs, ProviderGroupInputLink } from './hostInputsCore.js';
 import { createProviderGroupHostOwner, type ProviderGroupHostCommandOwner } from './hostOwnerCore.js';
+import type { HostOpenAiAccountSourcesOptions } from './openAiAccountSourcesCore.js';
+import { createProviderGroupHostQuotaRefresh, hostCodexQuotaTargets } from './quotaRefreshCore.js';
+import { createProviderGroupHostRebalance, type ProviderGroupHostRebalance } from './rebalanceCore.js';
 import type { ProviderGroupShareGuestPort } from './remoteManage.js';
 
 type Unsubscribe = () => void;
 type Lease = NonNullable<ReturnType<HostProviderGroupCommandSources['admission']>>;
-type Link = NonNullable<ReturnType<HostProviderGroupRuntimeDeps['deviceLink']>>;
+type Link = NonNullable<ReturnType<HostProviderGroupRuntimeDeps['deviceLink']>> & ProviderGroupInputLink;
 type Remote = ProviderGroupCommandPorts['remote'];
 type ReceivedShares = NonNullable<HostProviderGroupRuntimeDeps['receivedShares']>;
 type ShareDirectory = NonNullable<HostProviderGroupRuntimeDeps['shareDirectory']>;
@@ -53,21 +59,20 @@ export interface ProviderGroupHostRuntimeSources {
   readonly storage: ReturnType<typeof createHostGroupStorage>;
   readonly writer: ProviderGroupWriterSlot;
   withAvailabilityPolicyMutation: HostGroupWriterPolicy['withAvailabilityPolicyMutation'];
-  readonly runtime: Omit<HostProviderGroupRuntimeDeps,
-    'ownerKey' | 'isBoundaryPending' | 'deviceLink' | 'groups' | 'listBindings' | 'receivedShares' | 'shareDirectory'>;
-  readonly command: Pick<HostProviderGroupCommandSources,
-    'reads' | 'captureDocument' | 'publish' | 'tapBroadcast' | 'invokeRemoteAgent' | 'selfDeviceId' | 'notifyFastPolicyChanged'>;
-  accounts(): HostProviderGroupCommandSources['accounts'];
+  readonly inputs: ProviderGroupHostInputs;
+  readonly scheduling?: HostGroupScheduling;
+  createAccounts(options: HostOpenAiAccountSourcesOptions): HostProviderGroupCommandSources['accounts'];
   readonly share: ProviderGroupSharePorts;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   createRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime;
   createCommand(sources: HostProviderGroupCommandSources): ProviderGroupHostCommandOwner;
-  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED'): void;
+  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'): void;
 }
 
 export interface ProviderGroupHostBundle {
   readonly command: ProviderGroupHostCommandOwner;
   readonly runtime: HostProviderGroupRuntime;
+  readonly rebalance: Pick<ProviderGroupHostRebalance, 'take' | 'failed'>;
   readonly scheduling: HostGroupScheduling | undefined;
   readonly policy: HostGroupWriterPolicy;
   close(): Promise<void>;
@@ -170,11 +175,12 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
     const lease = scope.admission();
     if (!stamp?.dataOwnerId || !db || db.userId !== stamp.dataOwnerId || !lease) return null;
     return [stamp.dataOwnerId, stamp.ownerGeneration, scope.ownerKey(), db, lease, scope.profileHoldGeneration(), scope.deviceLink(),
-      sources.share.shareDirectory() !== null];
+      sources.share.shareDirectory() !== null, ...sources.inputs.generation()];
   }
 
   function open(lifetime: AbortSignal, key: readonly unknown[]): ProviderGroupHostBundle {
     const lease = scope.admission() ?? retired();
+    const stamp = scope.readOwnerStamp() ?? retired();
     const link = scope.deviceLink();
     const live = () => {
       if (lifetime.aborted) return false;
@@ -203,12 +209,13 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
     sources.writer.bind(policy);
     cleanups.push(() => sources.writer.release(policy));
     try {
+      const inputs = sources.inputs.open({ live, stamp, link });
       const cutover = sources.cutover(lifetime);
       const shares = readShares(sources.share);
       const readsSharedComputers = sources.share.shareDirectory() !== null;
-      const scheduling = pinScheduling(sources.runtime.scheduling, lifetime, live);
+      const scheduling = pinScheduling(sources.scheduling, lifetime, live);
       const runtime = sources.createRuntime({
-        ...sources.runtime,
+        ...inputs.runtime,
         scheduling,
         ownerKey: () => scope.ownerKey(),
         isBoundaryPending: () => !live(),
@@ -231,14 +238,36 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         readsSharedComputers: runtime.readsSharedComputers,
         captureRemoteAccess,
       };
+      const rebalance = createProviderGroupHostRebalance({
+        session: inputs.session,
+        runtime: reads,
+        locator: hostProviderGroupMemberLocator(inputs.command.reads),
+        readBinding: sessionId => storage.bindings.readProviderGroupBinding(sessionId),
+        readGroup: providerId => storage.groups.readProviderGroup(providerId),
+        readSessionRow: sessionId => inputs.command.reads.readSessionRow(sessionId),
+        readPrefs: readProviderGroupSessionPrefs,
+        live,
+        now: () => Date.now(),
+        warn: code => sources.warn(code),
+      });
+      const quota = createProviderGroupHostQuotaRefresh({
+        readCodexRateLimits: providerId => inputs.quota.readCodexRateLimits(providerId),
+        readPoolView: providerId => inputs.quota.readPoolView(providerId),
+        targets: hostCodexQuotaTargets,
+        live,
+        now: Date.now,
+        warn: code => sources.warn(code),
+      });
       const { remote } = cutover;
       const command = sources.createCommand({
-        ...sources.command,
+        ...inputs.command,
         shareChanged: providerId => { if (live()) sources.share.shareChanged(providerId); },
+        rebalance,
+        quota,
         profileDir: sources.profileDir,
         storage,
         runtime: reads,
-        accounts: sources.accounts(),
+        accounts: sources.createAccounts(inputs.accounts),
         admission: () => (live() ? scope.admission() : null),
         assertWritable: () => policy.check(),
         isHeldForDesktop: () => !live(),
@@ -248,7 +277,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
           remote: {
             ...remote,
             lifetime,
-            localDeviceId: () => sources.command.reads.localDeviceId(),
+            localDeviceId: () => inputs.command.reads.localDeviceId(),
             captureRemoteAccess,
             invalidateCatalog: deviceId => runtime.directory.invalidate(deviceId),
             shareGuest: pinShareGuest(sources.share, shares.received, live),
@@ -258,7 +287,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
       });
       let closing: Promise<void> | undefined;
       return {
-        command, runtime, scheduling, policy,
+        command, runtime, scheduling, policy, rebalance,
         close: () => closing ??= command.close().finally(cleanup),
       };
     } catch (error) {

@@ -957,6 +957,66 @@ describe('ProvidersSection — 双栏管理', () => {
     }
   });
 
+  it.each(['first', 'last'] as const)('keeps saved model settings when the connection changes during the %s runtime catalog', async position => {
+    const config: CustomProviderConfig = {
+      id: 'gateway', name: 'Gateway', runtimes: {
+        codex: { baseUrl: 'https://gateway.example/v1', models: [
+          { id: 'old-a', name: 'Old A', discoveredMetadata: { name: 'Old A' }, listedUpstream: true },
+          { id: 'keep-1', name: 'Keep 1', discoveredMetadata: { name: 'Keep 1' }, listedUpstream: true },
+          { id: 'keep-2', name: 'Keep 2', discoveredMetadata: { name: 'Keep 2' }, listedUpstream: true },
+          { id: 'keep-3', name: 'Keep 3', discoveredMetadata: { name: 'Keep 3' }, listedUpstream: true },
+          { id: 'manual', name: 'Manual' },
+          { id: 'wizard-typed', name: 'Wizard typed', discoveredMetadata: {} },
+        ] },
+      },
+    };
+    const current = ['keep-1', 'keep-2', 'keep-3'].map(id => ({ id, name: id }));
+    config.runtimes.pi = structuredClone(config.runtimes.codex!);
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    const changed = { ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' };
+    const listed = { ok: true, models: current, complete: true, listingReceipt: 'receipt' };
+    const fetchModels = vi.fn().mockResolvedValue(listed);
+    if (position === 'last') fetchModels.mockResolvedValueOnce(listed);
+    fetchModels.mockResolvedValueOnce(changed);
+    window.electronAPI.maker.fetchProviderModels = fetchModels;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect((refresh as HTMLButtonElement).disabled).toBe(false));
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.providers.models.refreshFailed');
+    expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+  });
+
+  it('leaves a revoked Flash model for the next refresh when the connection changes before saving', async () => {
+    const runtime = { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', catalogPresetId: 'zhipu-glm-cn', models: [
+      { id: 'glm-5', name: 'Chat' }, { id: 'glm-realtime-flash', name: 'Flash',
+        discoveredMetadata: { mode: 'realtime' as const, modalities: { input: ['audio'], output: ['audio'] } } },
+    ] };
+    selectSpeechProvider({ id: 'glm', name: 'GLM', runtimes: {
+      codex: { ...runtime, wireProtocol: 'openai-responses' }, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' },
+    } });
+    const revoked = { ok: true, models: [{ id: 'glm-5', name: 'Chat' }], complete: true, glmFlashProbe: 'unavailable' as const };
+    window.electronAPI.maker.fetchProviderModels = vi.fn().mockResolvedValue(revoked)
+      .mockResolvedValueOnce(revoked)
+      .mockResolvedValueOnce({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    await act(async () => { fireEvent.click(refresh); });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    for (const saved of Object.values(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes)) {
+      expect(saved!.models.find(model => model.id === 'glm-realtime-flash')?.discoveredMetadata).not.toHaveProperty('modalities');
+    }
+  });
+
   it.each([
     ['openrouter-existing', 'oauth', true],
     ['openrouter-new', 'oauth', false],

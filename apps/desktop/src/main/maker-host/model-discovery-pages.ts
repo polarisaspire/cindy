@@ -40,6 +40,10 @@ function mergeDiscoveredModel(previous: DiscoveredModel, model: DiscoveredModel)
   };
 }
 
+function outputSignature(model: DiscoveredModel): string {
+  return JSON.stringify([...(model.discoveredMetadata?.modalities?.output ?? [])].sort());
+}
+
 function appendImageOutput(models: Map<string, DiscoveredModel>, model: DiscoveredModel): void {
   const image = model.discoveredMetadata?.modalities;
   if (!image?.output.includes('image')) return;
@@ -126,7 +130,8 @@ async function collectCatalog(
     const record = page as { data?: unknown; models?: unknown; error?: unknown; error_code?: unknown };
     const raw = Array.isArray(page) ? page : Array.isArray(record.data) ? record.data
       : Array.isArray(record.models) ? record.models : [];
-    const malformed = (record.error != null && record.error !== '')
+    const pageError = record.error != null && record.error !== '';
+    const malformed = ((requireComplete || Boolean(supplementModality)) && pageError)
       || (record.error_code !== undefined && record.error_code !== 0)
       || raw.some(item => {
         let catalogId = '';
@@ -174,6 +179,7 @@ async function collectCatalog(
   }
   let skippedImageDiscovery = false;
   if (openRouterIds && !origin.search && !origin.username && !origin.password) {
+    const ordinaryOutputs = new Map([...models.values()].map(model => [model.id, outputSignature(model)]));
     for (const modality of ['speech', 'image'] as const) {
       if (modality === 'image' && !discoverOpenRouterImages) { skippedImageDiscovery = true; break; }
       const url = new URL(origin);
@@ -187,14 +193,20 @@ async function collectCatalog(
         complete = false;
         continue;
       }
-      if (!supplement.complete) complete = false;
       const rows = supplement.models ?? [];
+      const imageRows = rows.filter(model => model.discoveredMetadata?.modalities?.output.includes('image'));
+      const repeatsOrdinaryCatalog = rows.length === ordinaryOutputs.size
+        && rows.every(model => ordinaryOutputs.get(model.id) === outputSignature(model));
+      const ignoredImageFilter = modality === 'image' && rows.length > 0
+        && (imageRows.length === 0 || (imageRows.length < rows.length && repeatsOrdinaryCatalog));
+      const supplementComplete = supplement.complete && !ignoredImageFilter;
+      if (!supplementComplete) complete = false;
       if (modality === 'speech') {
         const speechModels = rows.filter(model => model.discoveredMetadata?.mode === 'audio_speech');
         if (new Set([...models.keys(), ...speechModels.map(model => model.id)]).size > MAX_MODELS) complete = false;
         append(speechModels);
       } else {
-        imageCatalogComplete = supplement.complete;
+        imageCatalogComplete = supplementComplete;
         for (const model of rows) appendImageOutput(models, model);
       }
       if (models.size >= MAX_MODELS) complete = false;
