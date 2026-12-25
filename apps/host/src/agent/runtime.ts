@@ -143,6 +143,7 @@ export interface HostAgentGraphOptions {
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
+  onWorktreeChanged?: (sessionId: string) => void;
   isSessionInTurn?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
   wakeSession?: (id: string, reason: string) => void;
@@ -438,7 +439,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         return { authenticated: false, errorReason: invalidated.reason, credentialScope: invalidated.credentialScope };
       }
       const held = isProfileHeld();
-      if (!held) await systemLogin.reconcile();
+      if (!held) await systemLogin.reconcile(opts?.retrySharedLink ? { ignoreBackoff: true } : undefined);
       const sharedLinkReason = codexSharedAuthLinkUnavailableReason({
         linkUnavailable: systemLogin.sharedAuthLinkUnavailable(),
         systemAuthPresent: !!systemAuthPath && existsSync(systemAuthPath),
@@ -516,7 +517,7 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
         && !(opts?.providerId && accounts?.isCodexAccountProvider(opts.providerId));
       if (reconcileForSpawn && !isProfileHeld()) {
         if (readHostCodexInvalidation(codexHome, systemAuthPath)) detachSuppressedLegacyCodexHardlink(codexHome, systemAuthPath);
-        else await systemLogin.reconcile();
+        else await systemLogin.reconcile(opts?.retrySharedLink ? { ignoreBackoff: true } : undefined);
       }
       if (opts?.providerId === 'openai' || opts?.credentialMode === 'oauth-bearer') {
         native?.assertNativeLoginUsable?.();
@@ -641,6 +642,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
   });
   const startOptions = createHostStartOptions({
+    onWorktreeChanged: options.onWorktreeChanged,
     assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
