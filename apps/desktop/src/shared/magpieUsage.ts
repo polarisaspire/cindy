@@ -13,7 +13,13 @@ export interface MagpieQuotaSnapshot {
 }
 
 export function canReadMagpieUsage(provider: Provider | ProviderView | undefined): boolean {
-  return provider?.source === 'user' && provider.auth?.method === 'apiKey';
+  if (provider?.source !== 'user' || provider.auth?.method !== 'apiKey') return false;
+  if ('connected' in provider && (!provider.connected || provider.removed || provider.suspended)) return false;
+  const routes = Object.values(provider.routing ?? {}).filter(
+    (route): route is NonNullable<typeof route> => !!route && (!!route.upstream || !!route.catalogPresetId),
+  );
+  if (routes.length === 0) return true;
+  return routes.some(route => !route.disabled && !route.catalogPresetId && magpieQuotaEndpoint(route.upstream) !== null);
 }
 
 export function hasMagpieModels(provider: Provider | undefined, agent?: AgentKind): boolean {
@@ -25,6 +31,7 @@ export function magpieQuotaEndpoint(upstream: string): string | null {
   try {
     const url = new URL(upstream);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null;
+    if (url.hostname.toLowerCase() === 'ai-gateway.vercel.sh') return null;
     url.pathname = url.pathname.replace(/\/$/, '').replace(/\/v1$/, '') + '/v1/magpie/quotas';
     return url.toString();
   } catch { return null; }

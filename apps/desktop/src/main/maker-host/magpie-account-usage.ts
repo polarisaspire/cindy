@@ -28,7 +28,7 @@ export async function readMagpieAccountUsage(request: ProviderAccountUsageReques
   let anyKnown = hasMagpieModels(ctx.provider, request.agent);
   for (const agent of request.agent ? [request.agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
     const route = ctx.provider?.routing[agent];
-    if (!route || route.disabled) continue;
+    if (!route || route.disabled || route.catalogPresetId) continue;
     const endpoint = magpieQuotaEndpoint(route.upstream);
     if (!endpoint) continue;
     const known = hasMagpieModels(ctx.provider, agent) || ctx.isKnown?.(agent, endpoint) === true;
