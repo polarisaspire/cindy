@@ -584,6 +584,51 @@ describe('ProvidersSection — 双栏管理', () => {
       expect(refetchProvidersSpy).toHaveBeenCalledOnce();
     },
   );
+
+  it('synchronizes discovered models for a loopback no-auth connection', async () => {
+    const config: CustomProviderConfig = {
+      id: 'local-loopback',
+      name: 'Local Loopback',
+      auth: { method: 'none' },
+      runtimes: {
+        codex: {
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          modelsUrl: 'http://localhost:11434/v1/models',
+          wireProtocol: 'openai-chat',
+          models: [
+            { id: 'old-a', name: 'Old A' },
+            { id: 'keep-1', name: 'Keep 1', defaultEnabled: false },
+          ],
+        },
+      },
+    };
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = [provider.id, 'xd'];
+    const fetchModels = vi.fn(async () => ({
+      ok: true,
+      complete: true,
+      models: [{ id: 'keep-1', name: 'Keep 1' }, { id: 'fresh-1', name: 'Fresh 1' }],
+    }));
+    window.electronAPI.maker.fetchProviderModels = fetchModels;
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' }));
+    });
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({
+      agent: 'codex',
+      authMethod: 'none',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      modelsUrl: 'http://localhost:11434/v1/models',
+      allowEmpty: true,
+    }));
+    const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
+    expect(saved.runtimes.codex!.models.map(model => model.id).sort()).toEqual(['fresh-1', 'keep-1']);
+    expect(saved.runtimes.codex!.models.find(model => model.id === 'keep-1')).toMatchObject({ defaultEnabled: false });
+    expect(toast.success).toHaveBeenCalledWith('settings.providers.models.refreshAdded');
+  });
+
   const miniMaxConfig = () => ({
     id: 'minimax-api', name: 'My MiniMax', runtimes: {
       codex: { baseUrl: 'https://api.minimax.io/v1', wireProtocol: 'openai-chat' as const,
