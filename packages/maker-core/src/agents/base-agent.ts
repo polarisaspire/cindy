@@ -402,6 +402,7 @@ export interface ClaudeSubagentTaskRegistration {
 export interface ClaudeSubagentTaskUsage {
   billing?: {
     sdkSessionId: string;
+    requestCount?: number;
     segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
       reservedAt: number;
       parentToolUseId?: string;
@@ -994,6 +995,8 @@ export interface AgentDeps {
 
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
+  claudeCommandGate?: ClaudeCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1019,6 +1022,22 @@ export interface AgentDeps {
     providerId?: string | null;
     model: string;
   }) => Promise<RemoteClaudeRoute | null>;
+}
+
+export interface ClaudeQueryCommandGateBinding {
+  readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
+  releaseTool(toolUseId: string, reason: string): void;
+  releaseScope(
+    reason: string,
+    options?: { mainThreadOnly?: boolean; subagentId?: string },
+  ): void;
+}
+
+export interface ClaudeCommandGateAdapter {
+  bindQuery(scope: {
+    readonly scopeId: string;
+    readonly signal: AbortSignal;
+  }): ClaudeQueryCommandGateBinding;
 }
 
 export interface RemoteClaudeRoute {
@@ -1309,7 +1328,12 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
+  }) =>
+    | 'standard'
+    | 'priority'
+    | { priceVariant?: 'standard' | 'priority'; model?: string; requestedAt?: number }
+    | undefined;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   thinkingEnabled?: boolean;
   userPrompt?: string;
   pluginEngineBriefing?: string;
