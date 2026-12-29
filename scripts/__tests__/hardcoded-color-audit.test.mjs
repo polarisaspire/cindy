@@ -796,7 +796,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
 });
 
 test('Windows/Linux publication has a separate exact-main CI gate', (t) => {
-  const { jobs } = matter.engines.yaml.parse(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
+  const { jobs } = load(fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8'));
   const release = jobs['release-ready'];
   assert.equal(release.name, 'Windows/Linux release-ready');
   assert.equal(release.if,

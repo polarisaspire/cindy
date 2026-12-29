@@ -112,9 +112,16 @@ test('Host shards balance each platform by its own measured weights and assign n
 test('every CI step after the Host tests is listed with its shard and a time on exactly the platforms that run it', () => {
   const { jobs } = load(readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   const { steps } = jobs['host-regressions'];
+  assert.deepEqual(jobs['host-regressions-macos'].steps, steps);
   const tests = steps.findIndex(step => step.name === 'Run Host regressions');
   assert.ok(tests >= 0);
+  const runnerOs = { 'ubuntu-latest': 'Linux', 'windows-latest': 'Windows', 'macos-latest': 'macOS' };
   const runs = (condition, os, shard) => condition.split('&&').every(term => {
+    const runner = /^runner\.os (==|!=) '(Linux|Windows|macOS)'$/.exec(term.trim());
+    if (runner) {
+      assert.ok(Object.hasOwn(runnerOs, os), 'unknown Host runner: ' + os);
+      return (runnerOs[os] === runner[2]) === (runner[1] === '==');
+    }
     const match = /^matrix\.(?:shard == (\d+)|os (==|!=) '([a-z]+-latest)')$/.exec(term.trim());
     assert.ok(match, `cannot tell which Host shard runs: ${condition}`);
     return match[1] ? shard === Number(match[1]) : (os === match[3]) === (match[2] === '==');
