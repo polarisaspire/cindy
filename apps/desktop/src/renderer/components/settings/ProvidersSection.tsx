@@ -72,7 +72,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
-import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
+import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import {
   MODEL_DISCOVERY_CONTEXT_CHANGED,
@@ -3265,11 +3265,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           }
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
           const modelsUrl = rt.modelsUrl ?? rt.baseUrl.replace(/\/+$/, '') + '/models';
-          const additive = modelsUrl === 'https://api.commandcode.ai/provider/v1/models'
+          const allowPartialCatalog = modelsUrl === 'https://api.commandcode.ai/provider/v1/models'
+            || (r.complete === true && r.glmFlashProbe === 'unknown');
+          const additive = allowPartialCatalog
             ? r.models
             : r.models.filter(model => model.id === GLM_REALTIME_FLASH && hasGlmFlashDiscovery(model));
           if (!isCompleteModelListing(r)) {
-            if (!additive.length && modelsUrl !== 'https://api.commandcode.ai/provider/v1/models') {
+            if (!additive.length && !allowPartialCatalog) {
               failureCode ??= 'UNKNOWN';
               continue;
             }

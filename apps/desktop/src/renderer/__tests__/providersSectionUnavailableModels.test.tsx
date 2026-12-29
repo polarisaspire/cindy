@@ -763,7 +763,7 @@ describe('ProvidersSection — 双栏管理', () => {
         : kind === 'discovered' ? ['new-voice'] : []);
       expect(setModelVisibilities).not.toHaveBeenCalled();
       expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-        .toEqual({ source: 'manual-settings' });
+        .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
       expect(saved.runtimes.codex!.models.map(model => model.id).sort())
         .toEqual(['MiniMax-M3', ...discovered.map(model => model.id)].sort());
     },
@@ -782,7 +782,7 @@ describe('ProvidersSection — 双栏管理', () => {
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
     expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-      .toEqual({ source: 'manual-settings' });
+      .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
     expect(buildUserProvider(saved, { modelRegistry }).audioModels?.map(model => model.id))
       .toEqual([discovered.id]);
     expect(saved.runtimes.codex!.models.find(model => model.id === discovered.id)?.mode).toBeUndefined();
@@ -902,7 +902,7 @@ describe('ProvidersSection — 双栏管理', () => {
         expect(toast.success).not.toHaveBeenCalled();
       }
       expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-        .toEqual({ source: 'manual-settings' });
+        .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: kind === 'failed-target' ? ['pi'] : ['codex', 'pi'] });
       expect(setModelVisibilities).not.toHaveBeenCalled();
     },
   );
@@ -946,7 +946,7 @@ describe('ProvidersSection — 双栏管理', () => {
       const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
       expect(saved.runtimes.codex!.models[0]).toMatchObject(config.runtimes.codex!.models[0]);
       expect(updateCustomProvider).toHaveBeenNthCalledWith(1, saved, {}, {
-        source: 'manual-settings',
+        source: 'manual-settings', speechReferenceRefreshAgents: ['codex'],
       });
       expect(confirmSpy).toHaveBeenCalledTimes(action === 'idle' ? 0 : 1);
       if (action !== 'idle') expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -957,7 +957,7 @@ describe('ProvidersSection — 双栏管理', () => {
       expect(updateCustomProvider).toHaveBeenCalledTimes(action === 'cancel' || action === 'idle' ? 1 : 2);
       if (action === 'interrupt') {
         expect(updateCustomProvider).toHaveBeenNthCalledWith(2, saved, {}, {
-          source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt',
+          source: 'manual-settings', speechReferenceRefreshAgents: ['codex'], codexImageGenerationRestartPolicy: 'interrupt',
         });
       }
       expect(toast.error).not.toHaveBeenCalled();
@@ -985,8 +985,25 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(screen.queryByRole('switch', { name: 'Custom model' })).toBeNull();
   });
 
+  function catalogRefreshFixture() {
+    const config: CustomProviderConfig = {
+      id: 'gateway', name: 'Gateway', runtimes: {
+        codex: { baseUrl: 'https://gateway.example/v1', models: [
+          { id: 'old-a', name: 'Old A', discoveredMetadata: { name: 'Old A' }, listedUpstream: true },
+          { id: 'keep-1', name: 'Keep 1', discoveredMetadata: { name: 'Keep 1' }, listedUpstream: true },
+          { id: 'keep-2', name: 'Keep 2', discoveredMetadata: { name: 'Keep 2' }, listedUpstream: true },
+          { id: 'keep-3', name: 'Keep 3', discoveredMetadata: { name: 'Keep 3' }, listedUpstream: true },
+          { id: 'manual', name: 'Manual' },
+          { id: 'wizard-typed', name: 'Wizard typed', discoveredMetadata: {} },
+        ] },
+      },
+    };
+    const current = ['keep-1', 'keep-2', 'keep-3'].map(id => ({ id, name: id }));
+    return { config, current };
+  }
+
   it('does not offer cleanup for a complete chat list when the Flash probe times out', async () => {
-    const config = withdrawnConfig();
+    const { config, current } = catalogRefreshFixture();
     const runtime = config.runtimes.codex!;
     runtime.baseUrl = 'https://open.bigmodel.cn/api/paas/v4';
     runtime.catalogPresetId = 'zhipu-glm-cn';
@@ -1001,6 +1018,8 @@ describe('ProvidersSection — 双栏管理', () => {
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
     expect(toast.info).not.toHaveBeenCalled();
     expect(vi.mocked(updateCustomProvider).mock.calls[0][2]?.listingReceipts).toEqual({ codex: 'partial' });
+    expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes.codex!.models.map(model => model.id))
+      .toEqual(expect.arrayContaining(['old-a', 'glm-realtime-flash']));
   });
 
   it.each(['unavailable', 'unknown'] as const)('handles %s Flash access independently of a failed chat refresh', async access => {
@@ -1095,19 +1114,7 @@ describe('ProvidersSection — 双栏管理', () => {
   });
 
   it.each(['first', 'last'] as const)('keeps saved model settings when the connection changes during the %s runtime catalog', async position => {
-    const config: CustomProviderConfig = {
-      id: 'gateway', name: 'Gateway', runtimes: {
-        codex: { baseUrl: 'https://gateway.example/v1', models: [
-          { id: 'old-a', name: 'Old A', discoveredMetadata: { name: 'Old A' }, listedUpstream: true },
-          { id: 'keep-1', name: 'Keep 1', discoveredMetadata: { name: 'Keep 1' }, listedUpstream: true },
-          { id: 'keep-2', name: 'Keep 2', discoveredMetadata: { name: 'Keep 2' }, listedUpstream: true },
-          { id: 'keep-3', name: 'Keep 3', discoveredMetadata: { name: 'Keep 3' }, listedUpstream: true },
-          { id: 'manual', name: 'Manual' },
-          { id: 'wizard-typed', name: 'Wizard typed', discoveredMetadata: {} },
-        ] },
-      },
-    };
-    const current = ['keep-1', 'keep-2', 'keep-3'].map(id => ({ id, name: id }));
+    const { config, current } = catalogRefreshFixture();
     config.runtimes.pi = structuredClone(config.runtimes.codex!);
     const provider = buildUserProvider(config, {});
     providerSnapshotState.customOverride = { ...provider, connected: true };
