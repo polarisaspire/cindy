@@ -75,7 +75,9 @@ jobs:
             platform: win32
           - os: ubuntu-24.04
             platform: linux
-            container: node:22-bookworm
+            container:
+              image: node:22-bookworm
+              options: --shm-size=1g
     runs-on: ${{ matrix.os }}
     # An empty string means no container (Windows). Linux native rebuilds must
     # inherit Debian 12's glibc 2.36, never the Ubuntu runner's newer libc.
