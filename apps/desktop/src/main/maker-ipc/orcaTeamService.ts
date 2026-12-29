@@ -126,7 +126,7 @@ export interface DispatchWorkerTaskParams {
   message: string;
   ownerAuthoredText?: string;
   imagePaths?: string[];
-  hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
+  hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   dispatchMeta: {
     source: string;
     context: string;
