@@ -138,7 +138,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes \
-            build-essential python3 fakeroot dpkg desktop-file-utils libarchive-tools binutils xdg-utils xvfb xauth \
+            build-essential nasm python3 fakeroot dpkg desktop-file-utils libarchive-tools binutils xdg-utils xvfb xauth \
             libgtk-3-0 libgbm1 libasound2 libnss3 libatk-bridge2.0-0 libcups2 libxss1 libxcomposite1 libxdamage1 libxrandr2 \
             pkg-config libwayland-bin libwayland-dev libxkbcommon-dev libjson-c-dev libturbojpeg0-dev libpng-dev \
             libx11-dev libxtst-dev

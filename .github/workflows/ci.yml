@@ -96,7 +96,7 @@ jobs:
       - name: Fetch comparison base commit
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
-          DEEP_HISTORY: ${{ needs.changes.outputs.verify_deep_history }}
+          DEEP_HISTORY: ${{ github.repository == 'polarisaspire/cindy' || needs.changes.outputs.verify_deep_history == 'true' }}
         run: |
           if [ "$DEEP_HISTORY" = "true" ]; then
             if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
