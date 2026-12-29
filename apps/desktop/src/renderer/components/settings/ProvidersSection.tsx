@@ -1,4 +1,4 @@
-import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER, supportsRemoteProviderInvocation } from '../../../shared/piGoogleAiUltra';
 import type { ProviderErrorCode } from '../../../shared/providerErrors';
 import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, listedSourceFolds, mergeDiscoveredRuntimeModels, openRouterDiscoveryCatalogUrl } from '@cindy/model-providers';
@@ -70,14 +70,13 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
-import { createLogger } from '@/lib/logger';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
-import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, GLM_REALTIME_FLASH, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
+import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import {
   MODEL_DISCOVERY_CONTEXT_CHANGED,
+  isCompleteModelListing,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
 } from '../../../shared/customProviderUpdate';
@@ -294,9 +293,10 @@ function RemoteProviderAccessRow({
         />
         <Switch data-setting-id={providersSettings.sharing.id}
           checked={enabled}
-          disabled={busy || !remoteControlEnabled || poolName !== undefined}
+          disabled={busy || !remoteControlEnabled || poolName !== undefined || (!supportsRemoteProviderInvocation(provider.id) && !enabled)}
           aria-label={t('settings.providers.detail.remoteAccess.ariaLabel')}
           onCheckedChange={(next) => {
+            if (next && !supportsRemoteProviderInvocation(provider.id)) return;
             const previous = enabled;
             setEnabled(next);
             setBusy(true);
@@ -3179,7 +3179,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         const scope = await readProviderOwnerScope(pageApi);
         const ok = await confirm({
           title: t('settings.providers.custom.deleteConfirm.title'),
-          description: t('settings.providers.custom.deleteConfirm.description', { name: p.name }),
+          description: t(ownedShares.get(null)?.has(p.id)
+            ? 'settings.providers.custom.deleteConfirm.sharedDescription'
+            : 'settings.providers.custom.deleteConfirm.description', { name: p.name }),
           confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
           cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
         });
@@ -3191,7 +3193,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         toast.error(customProviderPartialSaveMessage(error, t) ?? t('settings.providers.custom.toast.deleteFailed'));
       }
     },
-    [confirm, confirmProviderChange, pageApi, t],
+    [confirm, confirmProviderChange, ownedShares, pageApi, t],
   );
 
   const handleDeleteOllama = useCallback(async () => {
@@ -3199,7 +3201,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       const scope = await readProviderOwnerScope(pageApi);
       const ok = await confirm({
         title: t('settings.providers.local.deleteConfirmTitle'),
-        description: t('settings.providers.local.deleteConfirmBody'),
+        description: t(ownedShares.get(null)?.has(MANAGED_OLLAMA_PROVIDER_ID)
+          ? 'settings.providers.local.deleteConfirmSharedBody'
+          : 'settings.providers.local.deleteConfirmBody'),
         confirmText: t('settings.providers.custom.deleteConfirm.confirm'),
         cancelText: t('settings.providers.custom.deleteConfirm.cancel'),
       });
@@ -3209,7 +3213,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     } catch {
       toast.error(t('settings.providers.custom.toast.deleteFailed'));
     }
-  }, [confirm, pageApi, t]);
+  }, [confirm, ownedShares, pageApi, t]);
 
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
@@ -3219,6 +3223,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         let added = 0;
         let failureCode: ProviderErrorCode | undefined;
         let flashAccessRevoked = false;
+        const listingReceipts: Partial<Record<AgentKind, string>> = {};
         const refreshedAgents = new Set<AgentKind>();
         const refreshBatch = crypto.randomUUID();
         const batch = await pageApi.customProviders.fetchModelsForRefresh(p, config);
@@ -3258,11 +3263,12 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             refetch();
             return;
           }
+          if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
           const modelsUrl = rt.modelsUrl ?? rt.baseUrl.replace(/\/+$/, '') + '/models';
           const additive = modelsUrl === 'https://api.commandcode.ai/provider/v1/models'
             ? r.models
             : r.models.filter(model => model.id === GLM_REALTIME_FLASH && hasGlmFlashDiscovery(model));
-          if (r.complete !== true) {
+          if (!isCompleteModelListing(r)) {
             if (!additive.length && modelsUrl !== 'https://api.commandcode.ai/provider/v1/models') {
               failureCode ??= 'UNKNOWN';
               continue;
@@ -3299,10 +3305,21 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               : 'settings.providers.models.refreshFailed'));
           return;
         }
-        const saved = await confirmProviderChange(options => pageApi.customProviders.update(config, {}, options));
+        let speechReferenceAdded = false;
+        const saved = await confirmProviderChange(async (options) => {
+          const result = await pageApi.customProviders.update(config, {}, {
+            ...options,
+            ...(providerSpeechSetup(p) ? { speechReferenceRefreshAgents: [...refreshedAgents] } : {}),
+            ...(Object.keys(listingReceipts).length ? { listingReceipts } : {}),
+          });
+          speechReferenceAdded = result.ok && result.speechReferenceAdded === true;
+          return result;
+        });
         if (!saved) return;
         if (failureCode) {
           toast.error(t('settings.providers.models.refreshFailed'));
+        } else if (speechReferenceAdded) {
+          toast.success(t('settings.providers.models.refreshSpeechAdded'));
         } else if (added > 0) {
           toast.success(t('settings.providers.models.refreshAdded', { count: added }));
         } else {
@@ -4143,8 +4160,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     ((!effectiveSelected.suspended &&
                     effectiveSelected.connected &&
                     effectiveSelected.agents.length > 0 &&
-                    effectiveSelected.remoteInvocationEnabled !== undefined) ||
-                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id))) && (
+                    effectiveSelected.remoteInvocationEnabled !== undefined &&
+                    (supportsRemoteProviderInvocation(effectiveSelected.id) || target.kind === 'remote')) ||
+                    (effectiveSelected.subscriptionPoolAlias && ownedShares.get(null)?.has(effectiveSelected.id)) ||
+                    (!supportsRemoteProviderInvocation(effectiveSelected.id) &&
+                      (effectiveSelected.remoteInvocationEnabled === true ||
+                        ownedShares.get(null)?.has(effectiveSelected.id) ||
+                        (pendingShareCounts.get(effectiveSelected.id) ?? 0) > 0 ||
+                        Boolean(providerGroups.groups[effectiveSelected.id])))) && (
                       <RemoteProviderAccessRow
                         key={effectiveSelected.id}
                         provider={effectiveSelected}

@@ -1,6 +1,7 @@
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import { routableHarnessUsage } from '@cindy/plugin-protocol';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
 import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { providerGroupBindingMatchesLocation, withLocalProviderGroupAccounts } from '../../shared/providerGroup.js';
@@ -271,7 +272,7 @@ function readPoolQuota(
           id: item.id,
           paused: false,
           status: 'ready',
-          windows: item.windows,
+          windows: item.windowsTruncated ? [] : item.windows,
         }));
         return evaluatePoolQuota(accounts, source, now);
       }
@@ -288,7 +289,7 @@ function readPoolQuota(
         const prev = prevById.get(item.id);
         const structurallyUsable = item.admissible ?? item.usable;
         const liveWindows = structurallyUsable && item.usage
-          ? pluginEngineUsageWindows(item.usage, now)
+          ? pluginEngineUsageWindows(routableHarnessUsage(item.usage), now)
           : [];
         const windows = liveWindows.length > 0 ? liveWindows : (structurallyUsable ? (prev?.windows ?? []) : []);
         const coolingScopes = structurallyUsable ? (item.coolingScopes ?? prev?.coolingScopes) : undefined;
@@ -397,7 +398,7 @@ async function quotaWindows(options?: {
       || isDisplayOnlyQuota(source.family)
       || (source.device && source.lastSeenAtMs != null)
     ) continue;
-    const windows = toModelGroupWindows(source.windows, source);
+    const windows = source.windowsTruncated ? [] : toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
       const prefix = `${source.providerId}:account:`;

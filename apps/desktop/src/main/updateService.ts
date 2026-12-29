@@ -83,6 +83,7 @@ import { promptScheduledRelaunch } from './updateScheduledRelaunchPrompt';
 import { throwIpcError } from './utils/ipcValidate';
 import { noteExpectedExit } from './startup-diagnostics';
 import { freezeSessionActiveTurnMarkers } from './localDb/sessionActiveTurn';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
 import { requestStartupInterruptedResumeMarker } from './maker-host/startupInterruptedResume.js';
 import { handoffMacOSUpdate, MacUpdateHandoffError } from './updateMacOSHandoff';
 import { buildLinuxUpdateScript, linuxRelaunchDisplayArgs, normalizeLinuxDebSha256 } from './updateScriptLinux';
@@ -114,6 +115,7 @@ import {
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
 let cancelStartupInterruptedResume: (() => void) | undefined;
+let readUpdateOwnerId: () => string | null = () => null;
 
 function cancelStartupUpdateMarkers(): void {
   cancelStartupBinaryUpdateCheck?.();
@@ -2171,7 +2173,10 @@ async function executeRelaunchUnguarded(
     maskPath(readyFilePath), fs.statSync(readyFilePath).size,
   );
 
-  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(
+    resolveBusinessUserDataDir(app.getPath('userData')),
+    { version: readyVersion, ownerId: readUpdateOwnerId() },
+  );
   if (!cancelStartupInterruptedResume) {
     log.warn('could not write startup interrupted-task resume marker');
   }
@@ -2662,7 +2667,11 @@ export function writeAutoUpdatePolicyForPeer(patch: {
 export function initUpdateService({
   hostClientMode = false,
   getMainWindow,
-}: { hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null } = {}): void {
+  currentOwnerId,
+}: {
+  hostClientMode?: boolean; getMainWindow?: () => BrowserWindow | null; currentOwnerId?: () => string | null;
+} = {}): void {
+  if (currentOwnerId) readUpdateOwnerId = currentOwnerId;
   if (getMainWindow) getScheduledRelaunchPromptWindow = getMainWindow;
   if (process.platform === 'win32' && app.isPackaged && !isDev() && !isCindyPersonalRuntime()) {
     void syncWindowsVersionAfterUpdate({
