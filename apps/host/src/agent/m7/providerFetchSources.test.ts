@@ -33,7 +33,6 @@ initLogger({ logDir: PROBE_LOG_DIR, level: 'warn', isPackaged: true, version: 'p
 after(() => rmSync(PROBE_LOG_DIR, { recursive: true, force: true }));
 
 function readProbeLogs(): string {
-  flushMainLogSync();
   const logPath = getCurrentMainLogPath();
   if (!logPath) return '';
   try { return readFileSync(logPath, 'utf8'); } catch { return ''; }
@@ -343,6 +342,7 @@ test('adhoc connection probes log one throttled controlled diagnostic without se
     err.code = 'ERR_OSSL_BAD_DECRYPT';
     throw err;
   };
+  flushMainLogSync({ enterSyncMode: true });
   const beforeLogs = readProbeLogs();
   const extractWarnings = (text: string) =>
     [...text.matchAll(/\[WARN \] \[host-provider-fetch\] read saved custom provider key for connection probe failed \{[\s\S]*?\n\s*\}/g)]
