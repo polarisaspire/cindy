@@ -29,11 +29,11 @@ vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: vi.fn() }));
 vi.mock('@/config/env', () => ({ AUTH_API_BASE_URL: 'https://auth.example.invalid', AUTH_REGION: 'global' }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ deviceId: 'phone-1', user: { id: 'alice' } }) }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => h.chat }));
-vi.mock('@/device-link/selfHostedRelayRouting', () => ({ selfHostedRelayAuthorizationFor: () => null }));
+vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getSelfHostedRelayRouteGeneration: () => 0, selfHostedRelayAuthorizationFor: () => null }));
 vi.mock('@/device-link/AgentNetSettingsGroup', () => ({ AgentNetSettingsGroup: () => null }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ status: 'online', connectionIssue: null }) }));
 vi.mock('@/device-link/mobileDeviceIdentity', () => ({ buildMobileDeviceName: () => 'Phone' }));
-vi.mock('@/device-link/selfHostedRelay', () => ({ clearSelfHostedRelay: vi.fn(), useSelfHostedRelay: () => null }));
+vi.mock('@/device-link/selfHostedRelay', () => ({ clearSelfHostedRelay: vi.fn(), forgetSelfHostedRelay: vi.fn(), resumeSelfHostedRelay: vi.fn(), useSavedSelfHostedRelay: () => null, useSelfHostedRelay: () => null }));
 vi.mock('@/settings/mobileSettings', () => ({ buildMobileSettingsOverview: () => ({ sections: [] }) }));
 vi.mock('@/settings/SettingsSubpage', () => ({ SettingsSubpage: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('@/session/SettingsGroupRows', () => ({
