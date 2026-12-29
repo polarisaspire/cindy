@@ -26,6 +26,7 @@ import {
   type OrcaInterAgentDispatcher,
   rebuildQueuedOrcaWorkerMessage,
 } from '../orcaInterAgentDispatcher.js';
+import { createAutoReviewAskText } from '../../maker-host/autoReviewAskText.js';
 import { createAutoPermissionReviewer } from '../../maker-host/auto-permission-reviewer.js';
 import { AgentInputCoordinator, type AgentInputSendOpts } from '../agent-input-coordinator.js';
 import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice.js';
@@ -3011,6 +3012,7 @@ describe('Orca Lead → Worker owner-request continuity for Auto-review', () => 
 
     const requestText = vi.fn(async () => '{"verdict":"allow"}');
     const review = createAutoPermissionReviewer({
+      hostAskText: createAutoReviewAskText(key => key),
       requestText,
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() },
     });

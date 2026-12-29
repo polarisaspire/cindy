@@ -27,6 +27,7 @@ import type {
   AgentInputCreateOpts,
   AgentInputQueuedMessage,
   AgentInputSerializedFile,
+  OrcaPeerDelivery,
 } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger.js';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
@@ -40,8 +41,12 @@ import { resolveCollabDispatchResult } from './collabSendOutcome.js';
 import type {
   AgentInputSendOpts,
   AgentInputSendResult,
+  ControlSteerDetailOutcome,
   ControlSteerOutcome,
-} from './agent-input-coordinator.desktop.js';
+  PeerDeliveryReceiptState,
+} from './agent-input-coordinator.js';
+import { isOrcaPeerCollabEnabled } from './orcaPeerCollabMode.js';
+import { formatOrcaPeerAgentText, rebuildQueuedOrcaPeerMessage } from './orcaTurnAttribution.js';
 import { runAcceptedCallback, runAcceptedRollback } from './acceptedCallbackRunner.js';
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from './agentHandoff.js';
 
@@ -61,10 +66,15 @@ export type DispatchOrcaInterAgentMessageResult =
       targetTitle?: string | null;
       targetLastUserSendAt?: string | null;
       steerFallbackReason?: OrcaSteerFallbackReason;
+      steerNotInserted?: true;
     }
   | {
       ok: false;
+      clientId?: string;
       reportRejected?: true;
+      steerFallbackReason?: OrcaSteerFallbackReason;
+      targetTitle?: string | null;
+      targetLastUserSendAt?: string | null;
       dispatchOutcome: CollabDispatchFailureOutcome;
     };
 
@@ -85,6 +95,11 @@ export interface DispatchOrcaInterAgentMessageParams {
   verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean | Promise<boolean>;
   delivery?: 'queue' | 'steer';
+  peerDelivery?: true;
+  peerDeliveryMeta?: Omit<
+    OrcaPeerDelivery,
+    'peerRole' | 'steerState' | 'steerMessageUuid' | 'steerSessionInstanceId' | 'steerTurnGeneration'
+  >;
   silent?: boolean;
   imagePaths?: string[];
   autoReviewUserText?: AgentInputQueuedMessage['autoReviewUserText'];
@@ -213,6 +228,13 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     item: AgentInputQueuedMessage,
     expectedTurn: { session: object; turnGeneration: number },
   ) => Promise<ControlSteerOutcome>;
+  steerControlInputWithOutcome?: (
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    expectedTurn: { session: object; turnGeneration: number },
+  ) => Promise<ControlSteerDetailOutcome>;
+  checkPeerDeliveryReceipt?: (sessionId: string, clientId: string) => Promise<PeerDeliveryReceiptState>;
+  isOrcaPeerCollabEnabled?: () => boolean;
   shouldDeferRemoteAutoBridge?: (route: OrcaInterAgentSessionRowSnapshot) => boolean;
   shouldQueueNewTurn: (sessionId: string, orcaReport?: boolean) => boolean;
   hasSendToSessionLock: (sessionId: string) => boolean;
@@ -362,19 +384,31 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
     const reportSummary = normalizeOrcaReportSummary(params.reportSummary);
     const reportOutcome = normalizeOrcaReportOutcome(params.reportOutcome);
+    const peerDeliveryPayload = (): OrcaPeerDelivery => ({
+      ...(params.peerDeliveryMeta ?? {}),
+      peerRole: 'peer',
+    });
     const buildAgentMessageText = async (): Promise<string> => params.followUpEvent
       ? params.followUpEvent.agentText
       : params.hostContinuation
         ? params.rawContent
-        : formatOrcaAgentText({
-            source: params.source,
-            rawContent: params.rawContent,
-            reportId: clientId,
-            workerId: params.workerId,
-            workerRole: await resolveRole(),
-            summary: reportSummary,
-            outcome: reportOutcome,
-          });
+        : params.peerDelivery === true
+          ? formatOrcaPeerAgentText({
+              clientId,
+              senderLabel: (await resolveRole()) ?? params.senderLabel,
+              rawContent: params.rawContent,
+              workerId: params.workerId,
+              peer: peerDeliveryPayload(),
+            })
+          : formatOrcaAgentText({
+              source: params.source,
+              rawContent: params.rawContent,
+              reportId: clientId,
+              workerId: params.workerId,
+              workerRole: await resolveRole(),
+              summary: reportSummary,
+              outcome: reportOutcome,
+            });
     const persistedContent = params.hostContinuation
       ? params.rawContent
       : formatOrcaCommunicationMessage(params.source, params.rawContent);
@@ -448,7 +482,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     let acceptedDidRun = false;
     const runAccepted = async (liveDirect = false): Promise<void> => {
       acceptedDidRun = true;
-      const toWorker = params.source === 'lead';
+      const toWorker = params.source === 'lead' || params.peerDelivery === true;
       const recovery = toWorker || (liveDirect && deps.directWorkerRecovery?.rememberDirectLeadReport)
         ? deps.directWorkerRecovery : undefined;
       const runtime = recovery && deps.getLiveSession(params.targetSessionId);
@@ -470,6 +504,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           origin, createOpts, files: imageFiles,
           autoReviewUserText,
         });
+        if (params.peerDelivery === true) {
+          item.orcaPeerDelivery = peerDeliveryPayload();
+        }
         revokeDirectReceipt = toWorker
           ? recovery.rememberDirectWorkerInput(runtime, generation, item, signal)
           : recovery.rememberDirectLeadReport?.(runtime, generation, item, signal);
@@ -521,10 +558,77 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...(params.source === 'worker' && reportOutcome ? { reportOutcome } : {}),
       };
     };
+    const isPeerCollabActiveNow = (): boolean =>
+      params.peerDelivery !== true || (deps.isOrcaPeerCollabEnabled ?? isOrcaPeerCollabEnabled)();
+    const peerDisabledFailure = (): Promise<DispatchOrcaInterAgentMessageResult> =>
+      failureResult({
+        ...createHostSendFailure('SEND_FAILED', 'Orca peer collaboration is disabled'),
+        source: params.meta.source,
+        context: params.meta.context,
+      }, true);
+    if (!isPeerCollabActiveNow()) {
+      return peerDisabledFailure();
+    }
+    const peerCollabActive = params.peerDelivery === true;
+    const peerUncertainResult = (): DispatchOrcaInterAgentMessageResult => ({
+      ok: false,
+      clientId,
+      steerFallbackReason: 'STEER_UNCERTAIN',
+      dispatchOutcome: {
+        kind: 'host-send',
+        accepted: false,
+        code: 'DELIVERY_UNKNOWN',
+        message: 'Peer steer delivery outcome is unknown; parked for reconciliation.',
+        source: params.meta.source,
+        context: params.meta.context,
+      },
+      ...dispatchReceipt,
+    });
+    const checkPeerAdmissionReceipt = async (): Promise<DispatchOrcaInterAgentMessageResult | null> => {
+      if (!peerCollabActive || !deps.checkPeerDeliveryReceipt) return null;
+      const receiptState = await deps.checkPeerDeliveryReceipt(params.targetSessionId, clientId);
+      if (receiptState === 'uncertain') {
+        return peerUncertainResult();
+      }
+      if (receiptState === 'accepted') {
+        return {
+          ok: true,
+          mode: 'dispatched',
+          clientId,
+          dispatchOutcome: {
+            kind: 'session-dispatch',
+            source: params.meta.source,
+            dispatched: true,
+          },
+          ...dispatchReceipt,
+        };
+      }
+      if (receiptState === 'merged' || receiptState === 'removed' || receiptState === 'read-error') {
+        return failureResult({
+          ...createHostSendFailure(
+            'SEND_FAILED',
+            receiptState === 'merged'
+              ? 'Peer message was already merged into another queued message'
+              : receiptState === 'removed'
+                ? 'Peer message was already removed'
+                : 'Peer delivery receipt check unavailable',
+          ),
+          source: params.meta.source,
+          context: params.meta.context,
+        }, receiptState !== 'read-error');
+      }
+      return null;
+    };
+    const initialPeerReceipt = await checkPeerAdmissionReceipt();
+    if (initialPeerReceipt) return initialPeerReceipt;
     let steerFallbackReason: OrcaSteerFallbackReason | undefined;
-    const queuedSteerFallback = (): { steerFallbackReason?: OrcaSteerFallbackReason } =>
+    let steerFallbackNotInserted = false;
+    const queuedSteerFallback = (): { steerFallbackReason?: OrcaSteerFallbackReason; steerNotInserted?: true } =>
       params.delivery === 'steer'
-        ? { steerFallbackReason: steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY' }
+        ? {
+            steerFallbackReason: steerFallbackReason ?? 'INPUT_BOUNDARY_BUSY',
+            ...(steerFallbackNotInserted ? { steerNotInserted: true as const } : {}),
+          }
         : {};
     const enqueueQueuedMessage = async (logEvent: string): Promise<DispatchOrcaInterAgentMessageResult> => {
       const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta, !!params.hostContinuation);
@@ -542,10 +646,15 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       if (params.followUpEvent) {
         queued.durableDelivery = true;
         queued.toolsDisabled = true;
+      } else if (peerCollabActive) {
+        queued.orcaPeerDelivery = peerDeliveryPayload();
       } else if (params.source === 'worker' && params.workerId) {
         queued.orcaReportDelivery = { workerId: params.workerId };
         queued.durableDelivery = true;
       }
+      if (!isPeerCollabActiveNow()) return peerDisabledFailure();
+      const preEnqueueReceipt = await checkPeerAdmissionReceipt();
+      if (preEnqueueReceipt) return preEnqueueReceipt;
       const releaseAccepted = params.onAccepted && !queuedAccepted.has(clientId)
         ? queuedAccepted.registerOwned(clientId, params.onAccepted, params.onAcceptedRollback, params.onAcceptedCommit)
         : undefined;
@@ -565,6 +674,27 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
       } catch (error) {
         if (!queueOwnsAccepted) releaseAccepted?.();
+        if (
+          peerCollabActive &&
+          error instanceof Error &&
+          error.message === 'Peer steer delivery outcome is unknown; parked for reconciliation.'
+        ) {
+          return peerUncertainResult();
+        }
+        if (
+          peerCollabActive &&
+          error instanceof Error &&
+          (error.message === 'Peer message was already removed'
+            || error.message === 'Peer message was already merged into another queued message'
+            || error.message === 'Peer delivery receipt check unavailable'
+            || error.message === 'Durable input was cancelled')
+        ) {
+          return failureResult({
+            ...createHostSendFailure('SEND_FAILED', error.message),
+            source: params.meta.source,
+            context: params.meta.context,
+          }, error.message !== 'Peer delivery receipt check unavailable');
+        }
         throw error;
       }
       log.info(logEvent, {
@@ -599,7 +729,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         return enqueueQueuedMessage('orca report queued until role runtime is ready');
       }
       if (
-        !deps.steerControlInput || !liveTurn.capabilities?.sameTurnSteer.supported ||
+        (!deps.steerControlInputWithOutcome && !deps.steerControlInput) || !liveTurn.capabilities?.sameTurnSteer.supported ||
         !liveTurn.getTurnGeneration || liveTurn.remoteHostId
       ) {
         steerFallbackReason = 'STEER_UNSUPPORTED';
@@ -616,10 +746,15 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             autoReviewUserText: await resolveAutoReviewUserText(),
             ...(imageFiles.length ? { files: imageFiles } : {}),
           });
-          if (params.source === 'worker' && params.workerId) {
+          if (peerCollabActive) {
+            item.orcaPeerDelivery = peerDeliveryPayload();
+          } else if (params.source === 'worker' && params.workerId) {
             item.orcaReportDelivery = { workerId: params.workerId };
             item.durableDelivery = true;
           }
+          if (!isPeerCollabActiveNow()) return peerDisabledFailure();
+          const preSteerReceipt = await checkPeerAdmissionReceipt();
+          if (preSteerReceipt) return preSteerReceipt;
           if (
             deps.getLiveSession(params.targetSessionId) !== liveTurn ||
             !liveTurn.isTurnRunning?.() ||
@@ -627,6 +762,42 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             (params.source === 'worker' && deps.needsOrcaRuntimeRefresh?.(params.targetSessionId))
           ) return null;
           deliveryAttempt.started = true;
+          if (peerCollabActive && deps.steerControlInputWithOutcome) {
+            const detail = await deps.steerControlInputWithOutcome(params.targetSessionId, item, expectedTurn);
+            if (detail.kind === 'steered') {
+              return { ok: true, mode: 'steered', clientId,
+                ...(liveTurn.agentKind ? { agentKind: liveTurn.agentKind } : {}),
+                dispatchOutcome: { kind: 'session-dispatch', source: params.meta.source, dispatched: true },
+                ...dispatchReceipt };
+            }
+            if (detail.kind === 'rejected' || detail.kind === 'gone') {
+              return failureResult({
+                ...createHostSendFailure(
+                  'SEND_FAILED',
+                  detail.kind === 'rejected' ? detail.message : 'Orca message was rejected before delivery',
+                ),
+                source: params.meta.source, context: params.meta.context,
+              }, true);
+            }
+            if (detail.kind === 'uncertain') {
+              if (detail.isolated) return peerUncertainResult();
+              if (params.onAccepted) registerQueuedOrcaInterAgentAcceptedCallback(
+                clientId, params.onAccepted, params.onAcceptedRollback, params.onAcceptedCommit,
+              );
+              return { ok: true, mode: 'queued', clientId,
+                dispatchOutcome: makeQueuedDispatchOutcome(params.meta.source),
+                steerFallbackReason: 'STEER_UNCERTAIN', ...dispatchReceipt };
+            }
+            if (detail.reason === 'STEER_UNSUPPORTED') steerFallbackReason = 'STEER_UNSUPPORTED';
+            else if (detail.reason === 'STEER_NOT_INSERTED') {
+              steerFallbackReason = 'INPUT_BOUNDARY_BUSY';
+              steerFallbackNotInserted = true;
+            } else if (detail.reason === 'INPUT_BOUNDARY_BUSY') {
+              steerFallbackReason = 'INPUT_BOUNDARY_BUSY';
+            }
+            deliveryAttempt.started = false;
+            return null;
+          }
           const outcome = await deps.steerControlInput!(params.targetSessionId, item, expectedTurn);
           if (outcome === 'steered') {
             return { ok: true, mode: 'steered', clientId,
@@ -641,6 +812,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
             }, true);
           }
           if (outcome === 'queued') {
+            if (peerCollabActive) return peerUncertainResult();
             if (params.onAccepted) registerQueuedOrcaInterAgentAcceptedCallback(
               clientId, params.onAccepted, params.onAcceptedRollback, params.onAcceptedCommit,
             );
@@ -681,6 +853,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         const origin = await resolveOrigin();
         const autoReviewUserText = await resolveAutoReviewUserText();
         const userMessage = deps.useHostSendTransaction ? await agentMessageTextWithImages() : undefined;
+        if (!isPeerCollabActiveNow()) return peerDisabledFailure();
+        const preSendReceipt = await checkPeerAdmissionReceipt();
+        if (preSendReceipt) return preSendReceipt;
         if (deferAutoBridge()) return enqueueQueuedMessage('orca automatic report queued until wake');
         deliveryAttempt.started = true;
         const result = await deps.sendToSessionInternal({
@@ -793,6 +968,9 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         const origin = await resolveOrigin();
         const autoReviewUserText = await resolveAutoReviewUserText();
         const agentMessage = await agentMessageTextWithImages();
+        if (!isPeerCollabActiveNow()) return peerDisabledFailure();
+        const preLiveReceipt = await checkPeerAdmissionReceipt();
+        if (preLiveReceipt) return preLiveReceipt;
         if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
           return enqueueQueuedMessage('orca report queued after preparation');
         }
@@ -1213,6 +1391,8 @@ function withoutReportSummary<T extends { reportSummary?: string }>(origin: T): 
   const { reportSummary: _summary, ...rest } = origin;
   return rest;
 }
+
+export { formatOrcaPeerAgentText, rebuildQueuedOrcaPeerMessage };
 
 export function formatOrcaAgentText(params: {
   source: OrcaInterAgentMessageSource;
