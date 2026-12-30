@@ -183,7 +183,7 @@ const D_CALL_TOOL =
   '调用 list_tools 或 get_capabilities 为当前任务返回的具体工具；args 为 JSON 对象。查设置可先 list_tools({query:需求})；不执行任意命令。';
 
 const taskDiscovery = (supportsRemote: boolean) =>
-  `新建普通任务可用 list_tools({name:"send_to_session"})（${supportsRemote ? '可带 device 和 provider_device_id' : '仅本机新建，可带 provider_device_id'}）查看 create_options，每个 select 可与 message 合入 args。`;
+  `新建普通任务可用 list_tools({name:"send_to_session"})（${supportsRemote ? '可带 device 和 provider_device_id' : '仅本机新建，可带 provider_device_id'}）查看 create_options，每个 select 可与 message 合入 args。用户明确委派其他 AI 独立执行时可加 return_mode 和 idempotency_key 请求回传结果。`;
 const LIST_TOOLS_INPUT = {
   provider_device_id: z.string().trim().min(1).max(128).optional().describe('新建普通任务的供应商位置，省略为任务电脑本机。'),
   device: z.string().trim().min(1).max(128).optional().describe('查询新建普通任务的模型时指定目标电脑，省略为本机。仅支持跨电脑新建的宿主可指定其它电脑。'),

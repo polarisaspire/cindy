@@ -218,8 +218,18 @@ function buildTargetSessionUrl(
 export const sessionDeliveryScope = (supportsRemote: boolean, supportsShared = false): string =>
   (supportsRemote ? '本机或已授权电脑' : supportsShared ? '本机' : '仅本机') + (supportsShared ? '，以及当前账号已加入的共享任务' : '');
 
+function delegationMessage(message: string, mode: 'summary' | 'files', local: boolean): string {
+  const reply = [
+    '【结果回传】完成、失败或需要决定时，用 cindy_helper 的 send_to_session 回复本次派单来源。target_session_id 取宿主标注的来源任务完整 ID。只回传结果摘要、验证情况或具体阻塞，不发收悉消息，不再转派。',
+    ...(local ? ['用 receipt_status 标明 done、failed 或 blocked。'] : []),
+    ...(mode === 'files' ? ['完成时用 file_paths 附上当前工作目录内获准交付的产物绝对路径，最多 4 个。无法交付时说明原因，不要把未交付的文件报为已送达。'] : []),
+  ];
+  return [message, reply.join('')].join('\n\n');
+}
+
 const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean) => [
   `【已有任务】发消息必须传 target_session_id（${sessionDeliveryScope(supportsRemote, supportsShared)}）；不知道 id 先用 history/list_sessions 查找。${supportsRemote ? "" : "当前宿主尚不支持作为发起端通过同账号远程控制新建任务或向已有任务发消息，重连或升级目标电脑均无效。"}只有明确新建任务时才省略 target_session_id。新建时省略 project_path 继承来源归属，传已有项目路径切换项目，传 null 创建不绑项目的任务。`,
+  '【跨 AI 调度】用户明确要求另一个 AI 独立执行并回传结果时，用 create_options 中对应的 select、message、idempotency_key 和 return_mode 新建可见任务。未要求转派时优先当前引擎。派单回执不代表完成，等结果回复，后续修改沿用 target_session_id。',
   ...(supportsShared ? [
     '【共享任务】别人共享给当前账号且已加入的任务：target_session_id 直接传「复制任务链接」得到的完整 Cindy 链接（与 get_shared_task_progress 相同），或该链接中 device 的完整共享引用加 ::sessionId。保留共享身份，不能改成房主 deviceId::sessionId 或裸 ID；不自动加入、不创建替代任务。仅发送显式 message，不附带本机历史、附件或工具权限；原任务保留执行者、模型、工作目录与权限。',
     '共享投递返回 task_link（可直接写成 [任务标题](task_link) 返回给用户）、delivery_id、delivery_state=pending/accepted；pending 对应 wake_kind=queued，无需重试；accepted 对应 wake_kind=accepted，仅证明原任务已接受输入，不证明仍在运行或执行成功。DELIVERY_UNKNOWN 时消息可能已入队，保留 task_link 和 delivery_id；再次调用相同 target_session_id、message 并带 delivery_id 只对账，绝不重发。unknown 不能证明未送达，不能换新 ID 重发；也可用 get_shared_task_progress 查看进展。只读、退出、移除、撤销共享、旧版或不可用均明确失败，不改走同账号远控。',
@@ -488,11 +498,14 @@ export function registerSendToSessionTool(
           '仅 create 模式可选：调用方生成的幂等键（1-160 字符）。慢 worktree 或超时重试新建同一任务时复用同一值，在途或已创建时直接返回原 target_session_id，不重复建任务或重发首条消息；jump 忽略。',
         ),
       file_paths: z.array(z.string().min(1).max(4096)).min(1).max(4).optional().describe('仅本机已有任务：移交来源任务工作目录内的授权产物绝对路径。宿主保存快照并随消息持久入队；不授予目标读取来源目录的权限。旧宿主明确拒绝。'),
+      return_mode: z.enum(['summary', 'files']).optional().describe(
+        '仅新建独立任务时使用。summary 请求回传摘要，files 还要求回传文件（任务同机且宿主支持文件交接，可用远程供应商）。明确选择 agent_kind 和 model 或用户指定的 model_group，重试复用 idempotency_key。写清输入位置、目标和验收条件，不得另换付费来源。系统会在 message 后追加回传要求。',
+      ),
       message: z
         .string()
         .min(1)
         .describe(
-          "要发送的消息，对方收到的就是这段原文。共享目标只接收这段文字与已验证的访客作者，不附加本机历史、附件或来源任务 ID。本机/同账号任务另附本任务的 session_id，可用 get_chat_history 读背景。当前输入属于用户请求或其转交时，对方按这段内容处理，不扩大范围或要求重复确认。自主消息、自动化通知和结果回传不代表用户。",
+          "要发送的消息，未指定 return_mode 时原样传递。共享目标只接收这段文字与已验证的访客作者，不附加本机历史、附件或来源任务 ID。本机/同账号任务另附本任务的 session_id，可用 get_chat_history 读背景。当前输入属于用户请求或其转交时，对方按这段内容处理，不扩大范围或要求重复确认。自主消息、自动化通知和结果回传不代表用户。",
         ),
       delivery: z
         .enum(["queue", "steer"])
@@ -610,6 +623,7 @@ export function registerSendToSessionTool(
       agent_device_id,
       silent,
       receipt_status,
+      return_mode,
     }, signal) => {
       if (signal?.aborted) {
         return errorPayload("REQUEST_CANCELLED", "请求已取消，未创建任务或发送消息。");
@@ -635,6 +649,16 @@ export function registerSendToSessionTool(
         );
       }
       const ctx = deps.getSessionContext();
+      const isLocalTarget = device === undefined || device === LOCAL_AGENT_DEVICE || deps.isLocalDevice?.(device) === true;
+      if (return_mode) {
+        if (target_session_id !== undefined || !ctx.sessionId || !message.trim() || !idempotency_key
+          || (!model_group?.trim() && (!agent_kind || !model?.trim()))) {
+          return errorPayload("INVALID_ARGS", "return_mode 仅用于当前任务新建派单。请提供 message、idempotency_key 和明确的模型选择（agent_kind + model 或 model_group）。");
+        }
+        if (return_mode === 'files' && (!isLocalTarget || !deps.supportsFileHandoff)) {
+          return errorPayload("UNSUPPORTED_CAPABILITY", "文件回传需要两项任务在同一台支持文件交接的电脑。可用 provider_device_id 指定远程供应商。未创建任务。");
+        }
+      }
       if (receipt_status !== undefined) {
         const receiptTarget = target_session_id ? parseQualifiedSessionId(target_session_id) : null;
         if (!target_session_id || !ctx.sessionId || (receiptTarget && receiptTarget.deviceId !== "local")
@@ -721,7 +745,7 @@ export function registerSendToSessionTool(
         ...(file_paths ? { filePaths: file_paths } : {}),
         ...(expires_at !== undefined ? { expiresAtMs: Date.parse(String(expires_at)) } : {}),
         ...(device !== undefined ? { device } : {}),
-        message,
+        message: return_mode ? delegationMessage(message, return_mode, isLocalTarget) : message,
         ...(localTargetId !== undefined && delivery === "steer" ? { delivery: "steer" as const } : {}),
         dispatcherSessionId: ctx.sessionId,
         title,
@@ -746,15 +770,11 @@ export function registerSendToSessionTool(
         : ctx.hostCaller
           ? `plugin:${ctx.hostCaller.pluginId}`
           : "anonymous";
-      const cancelledCreateResult = () => ({
+      const cancelledCreateResult = (): Awaited<ReturnType<SendToSessionCallback>> => ({
         ok: false as const,
         errorCode: "REQUEST_CANCELLED" as const,
         message: "请求已取消，未创建任务或发送消息。",
       });
-      const isLocalTarget =
-        device === undefined ||
-        device === LOCAL_AGENT_DEVICE ||
-        deps.isLocalDevice?.(device) === true;
       const executeCreateWithBreaker = (effectiveSignal?: AbortSignal) =>
         createBreaker.run({
           callerKey,
@@ -824,6 +844,7 @@ export function registerSendToSessionTool(
         : {};
       return okPayload({
         target_session_id: result.targetSessionId,
+        ...(return_mode ? { next_action: result.replyAccess ? 'get_chat_history' : 'await_reply' } : {}),
         ...(result.targetDeviceId ? { target_device_id: result.targetDeviceId } : {}),
         ...buildTargetSessionUrl(deps.sessionUrl, result.targetSessionId, result.targetDeviceId),
         agent_kind: result.agentKind,
