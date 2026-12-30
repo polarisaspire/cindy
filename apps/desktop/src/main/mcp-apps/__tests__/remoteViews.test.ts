@@ -56,6 +56,7 @@ function linkFixture(): {
   const deps = {
     openLinkCloseEpochs: new Map<string, number>(), openLinkInFlight: new Map(),
     orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+    controlRecovery: { forget: vi.fn() },
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     invalidatePluginOauth: vi.fn(), transportTimeoutReopen: { cancel: vi.fn() },
     invalidateProviderMetadataContinuity: vi.fn(),

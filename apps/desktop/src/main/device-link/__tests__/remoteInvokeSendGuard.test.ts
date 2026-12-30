@@ -59,6 +59,7 @@ function loadAdapters(overrides: Record<string, unknown>) {
     invokeOutboundViaRemoteDaemon: async () => ({ ok: true, result: [] }),
     closeOutboundLinkViaRemoteDaemon: () => {},
     orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+    controlRecovery: { forget: vi.fn() },
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     openLinkInFlight: new Map(),
     invalidateProviderMetadataContinuity: () => {}, stopFilePeers: () => {}, invalidatePluginOauth: () => {},
@@ -321,15 +322,18 @@ it('notifies only the explicitly closed peer after invalidating pending startup'
   const listeners = new Map<string, Set<() => void>>();
   const closeLink = vi.fn();
   const broadcast = vi.fn();
-  const { closeRemoteLink, onRemoteLinkClosed } = loadAdapters({ openLinkCloseEpochs: epochs,
+  const forget = vi.fn();
+  const { closeRemoteLink, onRemoteLinkClosed } = loadAdapters({ openLinkCloseEpochs: epochs, controlRecovery: { forget },
     remoteLinkCloseListeners: listeners, client: { closeLink }, broadcast });
   const observedEpochs: Array<number | undefined> = [];
   const cancel = vi.fn(() => { observedEpochs.push(epochs.get('owner')); });
   const off = onRemoteLinkClosed('owner', cancel);
   closeRemoteLink('unrelated');
+  expect(forget.mock.calls).toEqual([['unrelated']]);
   expect(cancel).not.toHaveBeenCalled();
   expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'unrelated', closeEpoch: 1 });
   expect(closeRemoteLink('owner', 'win-a:c:1')).toBe(1);
+  expect(forget.mock.calls).toEqual([['unrelated'], ['owner']]);
   expect(cancel).toHaveBeenCalledTimes(1);
   expect(observedEpochs).toEqual([1]);
   expect(broadcast).toHaveBeenLastCalledWith(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: 'owner', closeEpoch: 1, closeToken: 'win-a:c:1' });
@@ -886,6 +890,7 @@ it.each([
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      controlRecovery: { forget: vi.fn() },
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
@@ -1081,6 +1086,7 @@ it.each(['revoked', 'closed', 'valid'] as const)(
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      controlRecovery: { forget: vi.fn() },
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
@@ -1193,6 +1199,7 @@ it.each(['both-valid', 'first-revoked', 'both-revoked'] as const)(
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      controlRecovery: { forget: vi.fn() },
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
@@ -1334,6 +1341,7 @@ it.each(['open-revoked', 'invoke-revoked', 'valid'] as const)(
       replayActiveSubscriptions: () => {},
       shortDeviceRef: (id: string) => id,
       orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
+      controlRecovery: { forget: vi.fn() },
       remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
       openLinkInFlight: new Map(),
       acceptedHandshakeByPeer: new Map(), revokedByRemote: new Set<string>(),
