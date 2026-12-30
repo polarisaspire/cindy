@@ -194,6 +194,7 @@ describe.skipIf(!binaryPath)('Codex device-hosted guest with a real app-server',
       const threadFeatures = await listCodexFeatures((cursor) => threadHost.request(
         'experimentalFeature/list', { threadId: handle.id, limit: 200, ...(cursor ? { cursor } : {}) },
       ));
+      if (guest) expect(threadFeatures.find(feature => feature.name === 'image_generation')?.enabled).toBe(true);
       const enabledOutsideAllowlist = threadFeatures
         .filter((feature) => feature.enabled && feature.stage !== 'removed' && !CODEX_DEVICE_HOSTED_GUEST_KEPT_FEATURES.has(feature.name))
         .map((feature) => feature.name);
@@ -270,6 +271,7 @@ describe.skipIf(!binaryPath)('Codex device-hosted guest with a real app-server',
         const afterRewindFeatures = await listCodexFeatures(cursor => threadHost.request(
           'experimentalFeature/list', { threadId: rewound!.sdkSessionId, limit: 200, ...(cursor ? { cursor } : {}) },
         ));
+        expect(afterRewindFeatures.find(feature => feature.name === 'image_generation')?.enabled).toBe(true);
         expect(afterRewindFeatures.filter(feature => feature.enabled && feature.stage !== 'removed'
           && !CODEX_DEVICE_HOSTED_GUEST_KEPT_FEATURES.has(feature.name)).map(feature => feature.name)).toEqual([]);
         expect(bodies.join('')).not.toContain('private_canary');

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { BUNDLED_CATALOG, buildUserProvider, type Catalog } from '@cindy/model-providers';
-import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({ upstream: '', catalog: undefined as Catalog | undefined }));
 vi.mock('../../appCapabilities.js', () => ({ getAppCapabilities: () => ({ canUseCindyGateway: true }) }));
@@ -31,7 +31,26 @@ vi.mock('../active-catalog.js', async importOriginal => ({
   },
 }));
 
+const guestImageRequests: unknown[] = [];
+const guestImageApi = createServer(async (req, res) => {
+  const parts: Buffer[] = [];
+  for await (const chunk of req) parts.push(Buffer.from(chunk));
+  guestImageRequests.push({ path: req.url, body: JSON.parse(Buffer.concat(parts).toString('utf8')) });
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ usage: { input_tokens: 12, output_tokens: 34 } }));
+});
+let guestImageUpstream: string;
+
+afterAll(async () => {
+  guestImageApi.closeAllConnections();
+  await new Promise<void>(resolve => guestImageApi.close(() => resolve()));
+});
+
 beforeAll(async () => {
+  guestImageApi.listen(0, '127.0.0.1');
+  await once(guestImageApi, 'listening');
+  guestImageUpstream = 'http://127.0.0.1:' + (guestImageApi.address() as AddressInfo).port;
+  fixture.upstream = guestImageUpstream;
   await Promise.all([
     import('../session-provider-store.js'),
     import('../codex-proxy-host.desktop.js'),
@@ -333,5 +352,95 @@ it.each(['openai', 'openai-secondary'])('routes authorized hosted native OpenAI 
     proxy.unregister('other-session');
     binding.release();
     otherBinding.release();
+  }
+}, 15_000);
+
+it.each(['openai', 'openai-secondary'])('forwards native guest images only under the live %s grant', async providerId => {
+  const sessions = await import('../guest-provider-route-store.js');
+  const { registerSessionSubscriptionAccount } = await import('../../subscription-accounts/session.js');
+  const proxy = await import('../codex-proxy-host.desktop.js');
+  const { configureOwnerContext } = await import('../../ownerContext.js');
+  configureOwnerContext({ read: () => ({ dataOwnerId: 'synthetic-image-guest', generation: 1, boundaryPending: false }), fallbackBaseDir: tmpdir });
+  const forwarded = guestImageRequests;
+  forwarded.length = 0;
+  fixture.upstream = guestImageUpstream;
+  const openai = BUNDLED_CATALOG.providers.find(provider => provider.id === 'openai')!;
+  const image = { id: providerId + '/gpt-image-2', name: 'GPT Image Gen', mode: 'image_generation' as const,
+    modalities: { input: ['text', 'image'], output: ['image'] } };
+  const provider = { ...openai, id: providerId,
+    ...(providerId === 'openai' ? {} : { source: 'user' as const, auth: { method: 'oauth' as const, native: 'codex' as const } }),
+    imageModels: [image], routing: { codex: { ...openai.routing.codex!, upstream: fixture.upstream } } };
+  fixture.catalog = { ...BUNDLED_CATALOG, modelRegistry: undefined, providers: [provider] };
+  const sid = 'guest-image-session';
+  const thread = 'guest-image-thread';
+  const scope = 'guest-image-scope';
+  const checks: string[] = [];
+  const usage = vi.fn();
+  let permitted = true;
+  const grant = sessions.registerGuestProviderRoute(sid, providerId, model => {
+    checks.push(model);
+    return permitted && model === image.id;
+  }, () => true, undefined, usage);
+  const releaseAccount = registerSessionSubscriptionAccount(sid, {
+    id: 'image-lease', configDir: '/unused', assertCurrent: () => {}, readState: async () => ({ authenticated: true }),
+    ...(providerId === 'openai' ? {} : { sharedProviderId: providerId }),
+  });
+  proxy.registerComposed(sid, thread, '');
+  const images = [{ image_url: 'data:image/png;base64,AA==' }];
+  try {
+    await proxy.ensureCodexCustomContextProxyReady(scope, 'oauth-bearer', [], providerId, sid);
+    const endpoint = proxy.getCodexCustomContextProxyEndpoint(scope);
+    const send = async (path: string, model: string, threadId = thread) => {
+      const result = await fetch(new URL(path, endpoint), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-codex-turn-metadata': JSON.stringify({ thread_id: threadId }),
+          authorization: 'Bearer synthetic' },
+        body: JSON.stringify({ model, prompt: 'synthetic', ...(path === '/images/edits' ? { images } : {}) }),
+        signal: AbortSignal.timeout(4000),
+      });
+      await result.json();
+      return result.status;
+    };
+    expect(await send('/images/generations', 'gpt-image-2')).toBe(200);
+    expect(await send('/images/edits', image.id)).toBe(200);
+    expect(await send('/images/edits', 'gpt-image-2')).toBe(200);
+    expect(new Set(checks)).toEqual(new Set([image.id]));
+    expect(forwarded).toEqual([
+      { path: '/images/generations', body: { model: 'gpt-image-2', prompt: 'synthetic' } },
+      ...Array.from({ length: 2 }, () => ({ path: '/images/edits', body: { model: 'gpt-image-2', prompt: 'synthetic', images } })),
+    ]);
+    expect(usage).toHaveBeenCalledTimes(3);
+    expect(usage).toHaveBeenCalledWith(expect.objectContaining({ model: image.id, inputTokens: 12, outputTokens: 34 }));
+    expect(await send('/images/edits', 'other/gpt-image-2')).toBe(403);
+    expect(await send('/images/generations', 'other-model')).toBe(403);
+    expect(await send('/images/edits', image.id, 'unregistered-thread')).toBe(403);
+    expect(await send('/responses', image.id)).toBe(403);
+    permitted = false;
+    expect(await send('/images/generations', 'gpt-image-2')).toBe(403);
+    expect(await send('/images/edits', image.id)).toBe(403);
+    permitted = true;
+    fixture.catalog = { ...fixture.catalog, providers: [{ ...provider, imageModels: [{ ...image, disabled: true }] }] };
+    expect(await send('/images/edits', image.id)).toBe(403);
+    fixture.catalog = { ...fixture.catalog, providers: [provider] };
+    const guard = proxy.createCodexGuestRoutingGuard(providerId, 'oauth-bearer', sid);
+    const imageRequest = { reqId: 42, method: 'POST', url: '/images/edits', headers: { 'thread-id': thread } };
+    const subagent = await guard({ model: image.id }, {
+      ...imageRequest, headers: { ...imageRequest.headers, 'x-openai-subagent': 'review' },
+    });
+    expect(subagent?.localHandler).toBeTypeOf('function');
+    const decision = await guard({ model: image.id }, imageRequest);
+    expect(decision?.dispatchGenerationValid?.()).toBe(true);
+    releaseAccount();
+    expect(decision?.dispatchGenerationValid?.()).toBe(false);
+    expect(await send('/images/edits', image.id)).toBe(403);
+    grant.release();
+    expect(await send('/images/generations', 'gpt-image-2')).toBe(403);
+    expect(forwarded).toHaveLength(3);
+    expect(usage).toHaveBeenCalledTimes(3);
+  } finally {
+    await proxy.releaseCodexCustomContextProxy(scope);
+    proxy.unregister(sid);
+    releaseAccount();
+    grant.release();
   }
 }, 15_000);

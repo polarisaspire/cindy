@@ -53,6 +53,60 @@ function parse(result: XdtHelperToolResult) {
 }
 
 describe('send_to_session tool', () => {
+  const delegation = {
+    agent_kind: 'codex', model: 'neon', provider_device_id: 'share:studio',
+    message: '修改素材目录中的参考图，保留原图。', idempotency_key: 'poster-v2', return_mode: 'files',
+  };
+
+  it('delegates once to a shared provider on the local task computer and requests an artifact receipt', async () => {
+    const { registry, sendToSession } = setup({ supportsFileHandoff: true, result: {
+      ok: true, targetSessionId: 'artist', agentKind: 'codex', wakeKind: 'created',
+      targetTitle: null, targetLastUserSendAt: null, providerDeviceId: 'share:studio', model: 'neon',
+    } });
+    for (let i = 0; i < 2; i++) {
+      expect(parse(await registry.call('send_to_session', delegation))).toMatchObject({
+        ok: true, target_session_id: 'artist', provider_device_id: 'share:studio', agent_kind: 'codex',
+        wake_kind: 'created', next_action: 'await_reply',
+      });
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+    const [request] = sendToSession.mock.calls[0]!;
+    expect(request).toMatchObject({ agentKind: 'codex', model: 'neon', agentDeviceId: 'share:studio', dispatcherSessionId: 'disp-1' });
+    expect(request.message.startsWith(delegation.message)).toBe(true);
+    expect(request.message).toContain('file_paths');
+    expect(request.message).toContain('receipt_status');
+    expect(request.message).toContain('send_to_session');
+  });
+
+  it('asks a remote task for a text reply without local-only receipt fields', async () => {
+    const { registry, sendToSession } = setup({ result: {
+      ok: true, targetSessionId: 'reviewer', targetDeviceId: 'studio', agentKind: 'codex', wakeKind: 'created',
+      targetTitle: null, targetLastUserSendAt: null, replyAccess: 'remote-control',
+    } });
+    const result = await registry.call('send_to_session', {
+      ...delegation, device: 'studio', return_mode: 'summary', message: 'Review the changes',
+    });
+    expect(parse(result)).toMatchObject({ next_action: 'get_chat_history', reply_access: 'remote_control_off' });
+    const [request] = sendToSession.mock.calls[0]!;
+    expect(request.message).toContain('send_to_session');
+    expect(request.message).not.toMatch(/receipt_status|file_paths/);
+    expect(request.device).toBe('studio');
+  });
+
+  it('rejects incomplete or unsupported delegations before sending or creating anything', async () => {
+    for (const patch of [{ target_session_id: UUID }, { device: 'studio' }, { agent_kind: undefined },
+      { model: undefined }, { idempotency_key: undefined }, { message: '  ' }, { target_session_id: 'cindy://session/test' }]) {
+      const { registry, sendToSession } = setup({ supportsFileHandoff: true });
+      expect(parse(await registry.call('send_to_session', { ...delegation, ...patch })).ok).toBe(false);
+      expect(sendToSession).not.toHaveBeenCalled();
+    }
+    for (const opts of [{ supportsFileHandoff: false }, { sessionId: undefined, supportsFileHandoff: true }]) {
+      const { registry, sendToSession } = setup(opts);
+      expect(parse(await registry.call('send_to_session', delegation)).ok).toBe(false);
+      expect(sendToSession).not.toHaveBeenCalled();
+    }
+  });
+
   it('accepts a receipt status only on a local reply and rejects other routes before delivery', async () => {
     const { registry, sendToSession } = setup();
     for (const args of [

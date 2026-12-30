@@ -54,6 +54,10 @@ it.each(['codex', 'pi', 'claude-code'] as const)('scopes %s handoff options to l
       expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'parent' }), 'local', 'local');
     }
     expect((await list({ query: '创建普通任务' })).items[0].create_options).toEqual(tool.create_options);
+    expect((await list({ query: '跨 AI 调度' })).items[0]).toMatchObject({
+      key: 'native.send_to_session', create_options: tool.create_options,
+    });
+    expect(tool.inputSchema.properties.return_mode.enum).toEqual(['summary', 'files']);
     expect((await list({ key: 'native.send_to_session' })).control.operations[0].create_options).toEqual(tool.create_options);
     for (const { select } of choices) {
       expect(await invoke('call_tool', { name, args: { ...select, message: 'work' } })).toMatchObject({
@@ -61,6 +65,13 @@ it.each(['codex', 'pi', 'claude-code'] as const)('scopes %s handoff options to l
       });
     }
     expect(send).toHaveBeenCalledTimes(4);
+    expect(await invoke('call_tool', { name, args: {
+      ...choices[2].select, message: 'Review this project', return_mode: 'summary', idempotency_key: 'review',
+    } })).toMatchObject({ target_session_id: 'child', next_action: 'await_reply', wake_kind: 'provisioning' });
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({
+      dispatcherSessionId: 'parent', agentKind: 'codex', model: 'neon', providerId: 'direct-local',
+      message: expect.stringContaining('receipt_status'),
+    }));
     const remote = (await list({ category: 'handoff', device: 'studio' })).tools.find((t: { name: string }) => t.name === name);
     expect(remote.create_options.choices[0].select).toEqual({ device: 'studio', model_group: 'pool-studio' });
     expect(remote.create_options.choices[2].select).toEqual({ device: 'studio', agent_kind: 'codex', model: 'neon', provider_device_id: 'local' });
