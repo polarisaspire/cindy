@@ -1,9 +1,11 @@
 import { isSupportedControllerPlatform } from './controllerPlatform.js';
 import { isScopedPeer } from '@cindy/device-link';
+import type { ControlRecovery } from './controlRecovery.js';
 
 export interface ControllerPresenceFreshnessTracker {
   epoch: number;
   epochByDevice: Map<string, number>;
+  controlRecovery?: ControlRecovery;
 }
 
 export interface ControllerPresenceEvidence {
@@ -59,8 +61,9 @@ export function resolveControllerPresence(
   return { directOnline, online, available };
 }
 
-export function createControllerPresenceFreshnessTracker(): ControllerPresenceFreshnessTracker {
+export function createControllerPresenceFreshnessTracker(controlRecovery?: ControlRecovery): ControllerPresenceFreshnessTracker {
   return {
+    controlRecovery,
     epoch: 0,
     epochByDevice: new Map(),
   };
@@ -79,6 +82,7 @@ export function resetControllerPresenceFreshness(
 ): void {
   tracker.epoch += 1;
   tracker.epochByDevice.clear();
+  tracker.controlRecovery?.reset();
 }
 
 function presenceChangedAfterRequest(
@@ -144,6 +148,7 @@ export function applyControllerPresenceDirectorySnapshot(options: {
     const control = device.online === true
       ? device.remoteControlEnabled === true ? true : device.remoteControlEnabled === false ? false : undefined
       : undefined;
+    if (control !== undefined) options.freshness.controlRecovery?.observe(deviceId, 'directory', control);
     if (control === true) options.onPeerControlEnabled?.(deviceId);
     else if (control === false) options.onPeerControlDisabled?.(deviceId);
     options.onPeerControlEvidence?.(deviceId, { online: device.online === true,

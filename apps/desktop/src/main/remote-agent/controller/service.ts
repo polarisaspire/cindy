@@ -42,7 +42,7 @@ import type { SharedProviderCredentialTrustInfo } from '../../../shared/provider
 import { assertReceivedShareNotRemoved, findReceivedShare, findReceivedShareForExecution, getConfirmedReceivedShareIds,
   isReceivedShareExplicitlyLeft, onProviderShareReceivedChanged, parseProviderShareAgentDeviceId, providerShareAccessEpoch } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
-import { getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerDeliveringBusinessTraffic, recheckRemotePollAccess, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { credentialGrantFor } from '../executor/credentialGrants';
 import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/executor';
@@ -197,6 +197,7 @@ export function remoteAgentPollerFor(
       () => notePeerRestartAuthorized(deviceId),
       isLocalSleepExecution({ createOpts: { agentDeviceId: deviceId } }, getSelfDeviceId())
         ? undefined : remoteReadSleepGate,
+      isScopedPeer(deviceId) ? undefined : () => recheckRemotePollAccess(deviceId),
     );
     byDevice.set(deviceId, poller);
   }

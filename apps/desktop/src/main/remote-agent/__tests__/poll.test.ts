@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
-import { REMOTE_AGENT_MAX_POLL_RUNS, REMOTE_AGENT_READ_MAX_BYTES, REMOTE_AGENT_READ_WAIT_MS, type RemoteAgentErrorInfo } from '@cindy/device-link';
+import { CachedControlDisabledError, REMOTE_AGENT_MAX_POLL_RUNS, REMOTE_AGENT_READ_MAX_BYTES, REMOTE_AGENT_READ_WAIT_MS, type RemoteAgentErrorInfo } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPeerRestartNoticeTracker } from '../../device-link/peerRestartNotice.js';
 import { createSleepTimeoutGate, installSleepAware, REMOTE_AGENT_WAKE_GATE, remoteWakeNow } from '../../sleepAware.js';
@@ -122,6 +122,99 @@ afterEach(() => {
 });
 
 describe('multiplexed poll', () => {
+  it('keeps the cached control refusal marker out of serialized remote errors', () => {
+    const original = new CachedControlDisabledError();
+    const copy = Object.assign(new Error(original.message), JSON.parse(JSON.stringify(original)));
+    expect(CachedControlDisabledError.is(copy)).toBe(false);
+    expect(CachedControlDisabledError.is(original)).toBe(true);
+  });
+
+  it('resumes the original poll cursor only after a verified local directory conflict', async () => {
+    vi.useFakeTimers();
+    const sink = collector(randomUUID());
+    const cursors: number[] = [];
+    let release!: (enabled: boolean) => void;
+    const recheck = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
+    const invoke = remoteAgentInvoker('host', async (_id, _channel, args) => {
+      const { op, runs } = args[0] as { op: string; runs: Array<{ runId: string; cursor: number }> };
+      expect(op).toBe('poll');
+      expect(runs[0].runId).toBe(sink.run.runId);
+      cursors.push(runs[0].cursor);
+      if (cursors.length === 2) throw new CachedControlDisabledError();
+      const done = cursors.length > 2;
+      return { ok: true, result: { runs: [{ runId: sink.run.runId, cursor: done ? 2 : 1,
+        data: Buffer.from(done ? 'B' : 'A').toString('base64'), ...(done ? { done: true } : {}) }] } };
+    });
+    const poller = new RemoteAgentPoller(invoke, undefined, Date.now, undefined, undefined, undefined,
+      undefined, undefined, undefined, recheck);
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(sink.text()).toBe('A');
+    expect(cursors).toEqual([0, 1]);
+    release(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cursors).toEqual([0, 1, 1]);
+    expect(sink.text()).toBe('AB');
+    expect(sink.done).toBe(true);
+    expect(recheck).toHaveBeenCalledOnce();
+    expect(poller.size).toBe(0);
+  });
+
+  it('shares one authorization check across overlapping polls and holds new readers', async () => {
+    vi.useFakeTimers();
+    const first = collector(randomUUID());
+    const second = collector(randomUUID());
+    const third = collector(randomUUID());
+    let release!: (enabled: boolean) => void;
+    const recheck = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
+    const reads: string[][] = [];
+    const invoke = remoteAgentInvoker('host', async (_id, _channel, args) => {
+      const { runs } = args[0] as { runs: Array<{ runId: string }> };
+      reads.push(runs.map(run => run.runId));
+      if (reads.length <= 2) throw new CachedControlDisabledError();
+      return { ok: true, result: { runs: runs.map(({ runId }) => ({ runId, cursor: 0, done: true })) } };
+    });
+    const poller = new RemoteAgentPoller(invoke, undefined, Date.now, undefined, undefined, undefined,
+      undefined, undefined, undefined, recheck);
+    poller.register(first.run);
+    poller.register(second.run);
+    await vi.advanceTimersByTimeAsync(1);
+    poller.register(third.run);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reads).toHaveLength(2);
+    expect(recheck).toHaveBeenCalledOnce();
+    release(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads[2]).toEqual([first.run.runId, second.run.runId, third.run.runId]);
+    expect([first.done, second.done, third.done]).toEqual([true, true, true]);
+    expect(poller.size).toBe(0);
+  });
+
+  it.each(['unconfirmed', 'removed', 'repeated', 'thrown', 'remote', 'revoked'])('does not replay operations for %s control evidence', async scenario => {
+    vi.useFakeTimers();
+    const sink = collector(randomUUID());
+    const invoke = vi.fn(async () => {
+      if (scenario === 'remote' || scenario === 'revoked') {
+        return { ok: false, error: { code: scenario === 'revoked' ? 'ACCESS_REVOKED' : 'REMOTE_DISABLED',
+          message: 'remote control is disabled by the target' } };
+      }
+      throw new CachedControlDisabledError();
+    });
+    const recheck = vi.fn(async (): Promise<boolean> => {
+      if (scenario === 'thrown') throw new Error('identity changed');
+      if (scenario === 'removed') poller.unregister(sink.run.runId);
+      return scenario !== 'unconfirmed';
+    });
+    const poller = new RemoteAgentPoller(remoteAgentInvoker('host', invoke), undefined, Date.now,
+      undefined, undefined, undefined, undefined, undefined, undefined, recheck);
+    poller.register(sink.run);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(invoke).toHaveBeenCalledTimes(scenario === 'repeated' ? 2 : 1);
+    expect(recheck).toHaveBeenCalledTimes(['remote', 'revoked'].includes(scenario) ? 0 : 1);
+    if (scenario !== 'removed') expect(sink.lost?.reason).toBe('read-failed');
+    expect(poller.size).toBe(0);
+  });
+
   it.each([130, 1000])('refreshes all %i idle runs before host expiry with at most three polls', async count => {
     vi.useFakeTimers();
     const host = fakeHost(REMOTE_AGENT_READ_WAIT_MS);

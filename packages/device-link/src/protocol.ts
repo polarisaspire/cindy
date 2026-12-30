@@ -125,6 +125,19 @@ export function isAwaitingPeerAckError(err: unknown): boolean {
   return err instanceof DeviceLinkError && err.code === 'BACKPRESSURE' && err.awaitingPeerAckMs !== undefined;
 }
 
+const CACHED_CONTROL_DISABLED = Symbol.for('cindy.deviceLink.cachedControlDisabled');
+
+export class CachedControlDisabledError extends DeviceLinkError {
+  constructor() {
+    super('REMOTE_DISABLED', 'remote control is disabled by the target');
+    Object.defineProperty(this, CACHED_CONTROL_DISABLED, { value: true });
+  }
+
+  static is(error: unknown): error is CachedControlDisabledError {
+    return error instanceof Error && Object.getOwnPropertyDescriptor(error, CACHED_CONTROL_DISABLED)?.value === true;
+  }
+}
+
 export class DeviceLinkUnsentInvokeError extends DeviceLinkError {
   constructor() {
     super('BACKPRESSURE', 'unsent invoke yielded to an available route');

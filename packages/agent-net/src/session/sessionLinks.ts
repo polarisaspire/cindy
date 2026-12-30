@@ -1,5 +1,5 @@
 import {
-  DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
+  CachedControlDisabledError, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1, DeviceLinkError, HistoryViewDeltaCache, InboundInvokeTransferOptions, InvokeDeltaBases,
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, StallDiagnostics, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
@@ -437,7 +437,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     options?: { preSend?: () => void },
   ): Promise<LinkAcceptPayload> {
     options?.preSend?.();
-    if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
+    if (this.remoteControlDisabled.has(dst)) throw new CachedControlDisabledError();
     this.requireSession(dst);
     const peer = this.peer(dst);
     const offer = this.withLocalCapabilities(dst, payload);
@@ -567,7 +567,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       cancelWhileQueued?: AbortSignal; playbackDemand?: () => boolean; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
-    if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
+    if (this.remoteControlDisabled.has(dst)) throw new CachedControlDisabledError();
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
     const priority = resolveInvokePriority(payload.channel, options?.background, payload.args);
@@ -581,7 +581,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       checkBeforeResend: () => void,
       setUnderlyingControls?: (controls: ListingUnderlyingControls) => void,
     ): Promise<InvokeResultPayload> => {
-      if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
+      if (this.remoteControlDisabled.has(dst)) throw new CachedControlDisabledError();
       checkBeforeSend();
       const peer = this.peer(dst);
       if (wirePayload.channel === 'git-context:github-read' && !peer.githubRead) {
