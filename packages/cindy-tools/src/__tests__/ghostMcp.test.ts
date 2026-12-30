@@ -3008,6 +3008,18 @@ describe('Cindy MCP transport', () => {
     return parsePayload(result);
   }
 
+  it('prefers native image tools for ordinary edits while preserving provider choices and plugin boundaries', async ({ onTestFinished }) => {
+    const { client, close } = await connected(fakeDeps());
+    onTestFinished(close);
+    const { tools } = await client.listTools();
+    const media = tools.find(tool => tool.name === 'media')?.description;
+    expect(media).toMatch(/生图和改图.*优先.*原生.*imagegen/);
+    expect(media).toContain('模型、供应商和计费来源');
+    expect(media).toContain('list_models 不反映引擎原生能力');
+    expect(media).toContain('插件面板和插件沙箱代码不得直接提交生成请求');
+    expect(media).not.toContain('媒体生成必须由当前 Agent 通过本工具发起');
+  });
+
   it('keeps progressive tools/list small and discloses categories, matches and full tool definitions', async ({ onTestFinished }) => {
     const startup = {
       name: 'ghost_library_find_23cd', ghostId: 'library', namespace: 'local', tool: 'find', description: 'Find books',
