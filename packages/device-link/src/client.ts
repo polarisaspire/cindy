@@ -56,6 +56,7 @@ import {
   PROTOCOL_VERSION,
   MAX_FRAME_BYTES,
   SERVER_CAPABILITY_NOTIFY,
+  CachedControlDisabledError,
   DeviceLinkError,
   DeviceLinkUnsentInvokeError,
   isScopedPeer,
@@ -2787,7 +2788,7 @@ export class DeviceLinkClient {
     },
   ): Promise<Envelope> {
     if (env.dst && this.remoteControlDisabled.has(env.dst)) {
-      return Promise.reject(new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target'));
+      return Promise.reject(new CachedControlDisabledError());
     }
     if (this.status !== 'online' && !(env.kind === 'invoke' && env.dst && this.hasOfflineDirectPath(env.dst))) {
       return Promise.reject(new DeviceLinkError('NOT_CONNECTED', 'not connected to relay'));

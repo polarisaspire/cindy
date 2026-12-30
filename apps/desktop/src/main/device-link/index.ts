@@ -261,6 +261,7 @@ import {
   type ControllerPresenceDirectoryDevice,
   type ControllerPresenceEvidence,
 } from './controllerPresenceDirectory';
+import { ControlRecovery } from './controlRecovery.js';
 import { currentBusy, setBusyProbe, helloBusy, pollBusyChange, resetBusyDedupe } from './busyReporter';
 import {
   DL_VOICE_DICTIONARY_SYNC_CHANNEL,
@@ -394,7 +395,8 @@ type DeviceDirectoryResponse = {
 };
 let controllerDisplayNameRefreshGeneration = 0;
 const controllerDisplayNameFreshness = createControllerDisplayNameFreshnessTracker();
-const controllerPresenceFreshness = createControllerPresenceFreshnessTracker();
+const controlRecovery = new ControlRecovery(message => log.info(message));
+const controllerPresenceFreshness = createControllerPresenceFreshnessTracker(controlRecovery);
 let latestControllerDisplayNameDirectoryRefresh: {
   sequence: number;
   promise: Promise<void>;
@@ -1013,6 +1015,7 @@ export interface PeerControlState {
   remoteDesktopEnabled?: boolean;
 }
 export function forgetPeerControlState(deviceId: string): void {
+  controlRecovery.forget(deviceId);
   presenceControlDisabledByDevice.delete(deviceId);
   presenceAvailableByDevice.delete(deviceId);
   presenceRemoteDesktopByDevice.delete(deviceId);
@@ -2316,6 +2319,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   const handlePresenceEvent = (received: PresenceSnapshot): void => {
     const snap = { ...received, app: received.app ?? getControllerApp(received.deviceId) };
     markControllerPresenceFresh(controllerPresenceFreshness, snap.deviceId);
+    if (snap.online && typeof snap.remoteControlEnabled === 'boolean') {
+      controlRecovery.observe(snap.deviceId, 'presence', snap.remoteControlEnabled);
+    }
     const wasControlDisabled = presenceControlDisabledByDevice.has(snap.deviceId);
     if (snap.online === true && snap.remoteControlEnabled === false) {
       presenceControlDisabledByDevice.add(snap.deviceId);
@@ -3583,6 +3589,30 @@ export function captureRemoteControlTargetAccess(deviceId: string): () => void {
   };
 }
 
+export async function recheckRemotePollAccess(deviceId: string): Promise<boolean> {
+  if (!client || linkTornDown || isScopedPeer(deviceId) || isDelegatedToLiveDaemon() || isAppSessionBoundaryPending()) return false;
+  const owner = activeOwnerScopeKey();
+  const assertCurrent = captureRemoteControlTargetAccess(deviceId);
+  const current = () => {
+    assertCurrent();
+    return !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey() && !linkTornDown
+      && client?.getStatus() === 'online' && !client.isOutboundExplicitlyClosed(deviceId);
+  };
+  if (!current()) return false;
+  const restored = await controlRecovery.recheck(deviceId, async pending => {
+    if (!current()) return;
+    const sequence = controllerDisplayNameFreshness.directoryRequestSequence;
+    const epoch = captureControllerPresenceRequestEpoch();
+    const result = await deviceLinkApiFetch<DeviceDirectoryResponse>('/api/device-link/devices', { timeoutMs: 10_000 });
+    if (!pending() || !current() || !isLatestControllerDisplayNameDirectoryRefresh(sequence)
+      || result.partial || !Array.isArray(result.devices)) return;
+    const rows = result.devices.filter(device => device.deviceId === deviceId);
+    if (rows.length === 1 && rows[0].online === true) applyControllerPresenceListSnapshot(rows, epoch);
+  });
+  return restored === true && current() && presenceAvailableByDevice.get(deviceId) === true
+    && !presenceControlDisabledByDevice.has(deviceId);
+}
+
 export function onRemoteLinkClosed(deviceId: string, listener: () => void): () => void {
   const listeners = remoteLinkCloseListeners.get(deviceId) ?? new Set<() => void>();
   remoteLinkCloseListeners.set(deviceId, listeners);
@@ -3594,6 +3624,7 @@ export function onRemoteLinkClosed(deviceId: string, listener: () => void): () =
 }
 
 function notifyRemoteLinkClosed(deviceId: string): void {
+  controlRecovery.forget(deviceId);
   for (const listener of [...(remoteLinkCloseListeners.get(deviceId) ?? [])]) {
     try { listener(); } catch { }
   }

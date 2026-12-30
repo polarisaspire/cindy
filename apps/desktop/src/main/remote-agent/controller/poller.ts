@@ -1,4 +1,5 @@
 import {
+  CachedControlDisabledError,
   REMOTE_AGENT_MAX_POLL_RUNS,
   REMOTE_AGENT_POLL_MAX_BYTES,
   REMOTE_AGENT_POLL_MIN_BYTES,
@@ -65,6 +66,7 @@ interface Entry {
   run: PolledRun;
   cursor: number;
   interruptedAt?: number;
+  checkedControl?: boolean;
 }
 
 export function isRetryableLinkError(error: unknown): boolean {
@@ -132,6 +134,7 @@ export class RemoteAgentPoller {
   private attempt = 0;
   private readonly recoveringAuthorization = new WeakSet<PolledRun>();
   private readonly completedForcedReauth = new WeakMap<PolledRun, number>();
+  private checkingControl?: Promise<boolean>;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private rotation = 0;
   private emptyFastStreak = 0;
@@ -151,6 +154,7 @@ export class RemoteAgentPoller {
     private readonly onPollSucceeded?: () => void,
     private readonly onAuthoritativeShareRevoked?: () => void,
     private readonly sleepGate?: RemoteReadSleepGate,
+    private readonly recheckControl?: () => Promise<boolean>,
   ) {}
 
   register(run: PolledRun, admission?: PollAdmission): void {
@@ -203,7 +207,7 @@ export class RemoteAgentPoller {
   }
 
   private ensure(): void {
-    if (this.entries.size === 0 || this.retryTimer) return;
+    if (this.entries.size === 0 || this.retryTimer || this.checkingControl) return;
     if (this.inflight > 0 && !this.needFresh) return;
     const limit = this.hasUncoveredRun() ? MAX_INFLIGHT_POLLS + FRESH_RUN_EXTRA_POLLS : MAX_INFLIGHT_POLLS;
     if (this.inflight >= limit) return;
@@ -293,6 +297,7 @@ export class RemoteAgentPoller {
     this.inflightCoverage.add(coverage);
     let raw: unknown;
     let failure: unknown = null;
+    let controlRestored = false;
     try {
       const args = [{ op: 'poll', runs: requested, waitMs, maxBytes: this.pollBytes }];
       if (guarded) {
@@ -303,6 +308,16 @@ export class RemoteAgentPoller {
       }
     } catch (error) {
       failure = error;
+      if (error instanceof Error && CachedControlDisabledError.is(error.cause) && this.recheckControl
+        && (this.checkingControl || requested.every(({ runId }) => !selected.get(runId)?.checkedControl))) {
+        for (const { runId } of requested) selected.get(runId)!.checkedControl = true;
+        try {
+          this.checkingControl ??= this.recheckControl().finally(() => { this.checkingControl = undefined; });
+          controlRestored = await this.checkingControl;
+        } catch {
+          controlRestored = false;
+        }
+      }
       if (isTimeoutError(error)) this.pollBytes = Math.max(REMOTE_AGENT_POLL_MIN_BYTES, Math.floor(this.pollBytes / 2));
     } finally {
       this.inflight -= 1;
@@ -313,7 +328,7 @@ export class RemoteAgentPoller {
       if (this.entries.size) this.retryLater(RETRY_BASE_MS);
       return;
     }
-    if (!wanted.length) {
+    if (!wanted.length || controlRestored) {
       this.ensureAfterReturn();
       return;
     }
@@ -339,7 +354,10 @@ export class RemoteAgentPoller {
       this.attempt = 0;
       for (const { runId } of wanted) {
         const entry = this.entries.get(runId);
-        if (entry) this.completedForcedReauth.delete(entry.run);
+        if (entry) {
+          delete entry.checkedControl;
+          this.completedForcedReauth.delete(entry.run);
+        }
       }
       this.onPollSucceeded?.();
       const delivered = this.apply(wanted, result, selected);
