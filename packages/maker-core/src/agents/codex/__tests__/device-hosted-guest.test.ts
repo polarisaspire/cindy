@@ -745,6 +745,7 @@ describe('Codex device-hosted guest sessions', () => {
       },
     });
     expect(fork.config).toEqual(initial.config);
+    if (guest) expect(fork.config).not.toHaveProperty(['features.image_generation']);
     if (guest) expect(fork.config).toMatchObject({
       'features.apps': false,
       'features.hooks': false,
@@ -788,12 +789,11 @@ describe('Codex device-hosted guest sessions', () => {
     expect(config.web_search).toBeUndefined();
     expect(config['features.multi_agent']).toBeUndefined();
     expect(config).toMatchObject({
-      'features.image_generation': false,
       'features.in_app_local_automation': false,
       'features.network_proxy': false,
       'features.future_local_tool': false,
     });
-    for (const key of ['features.shell_tool', 'features.view_image', 'features.shell_snapshot', 'features.item_ids', 'features.web_search_request']) {
+    for (const key of ['features.shell_tool', 'features.view_image', 'features.image_generation', 'features.shell_snapshot', 'features.item_ids', 'features.web_search_request']) {
       expect(config[key]).toBeUndefined();
     }
     expect(fixture.request.mock.calls.filter(([method]) => method === Method.ExperimentalFeatureList)

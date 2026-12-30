@@ -141,7 +141,7 @@ import {
 } from './provider-route.js';
 import type { CodexSubagentRouteSnapshot } from './codex-subagent-config.js';
 import { captureHostedSessionModelAccess, getHostedSessionSignal, getSessionProvider, getSessionProviderSignal, hasHostedSessionModelAccess, hostedSessionModelAllowed, wasHostedSessionModelAccessRevoked } from './session-provider-store.js';
-import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
+import { canShareSubscriptionImage, subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
 import { isProviderModelRouteDisabled } from './model-route-availability.js';
 import { SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE } from '../../shared/providerShare.js';
 import { captureGuestProviderRoute, captureGuestRequestUsage, guestProviderModelDenial, checkGuestProviderModel, checkGuestProviderOffersModel, guestProviderModelAllowed, guestProviderOffersModel, guestProviderRouteForSession, hostedProviderOffersModel, poolAuthorizationProvider } from './guest-provider-route-store.js';
@@ -3395,12 +3395,30 @@ function codexGuestRouteRefusal(
       }));
     },
   };
-} function createCodexGuestRoutingGuard(
+}
+
+function nativeImagePath(path: string): boolean {
+  return path === '/images/generations' || path === '/images/edits';
+}
+
+function subscriptionImageAvailable(provider: Provider | undefined, imageModel: string, upstream: string | undefined): boolean {
+  return provider?.auth.method === 'oauth'
+    && (provider.id === 'openai'
+      ? provider.source === 'builtin'
+      : provider.source === 'user' && provider.auth.native === 'codex' && !provider.subscriptionPool)
+    && provider.routing.codex?.authStrategy === 'oauth-passthrough'
+    && provider.routing.codex.upstream === upstream && !provider.routing.codex.disabled
+    && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true
+    && !isProviderModelRouteDisabled(provider.id, imageModel);
+}
+
+function createCodexGuestRoutingGuard(
   providerId: string,
   frozenAuthInjection?: CodexProxyAuthInjection,
   guestSessionId?: string,
   frozenRoutes?: readonly CodexCustomProviderRoute[],
   account = getSessionSubscriptionAccount(guestSessionId),
+  sourceHostAlive: () => boolean = () => true,
 ): (body: unknown, ctx: RequestTransformCtx) => Promise<RoutingDecision | null | undefined> {
   const leaseIsCurrent = (): boolean => {
     try {
@@ -3456,6 +3474,48 @@ function codexGuestRouteRefusal(
     const authInjection = frozenAuthInjection ?? getCodexProxyAuthInjection();
     if (account?.sharedProviderId && (authInjection !== 'oauth-bearer' || !leaseIsCurrent()))
       return refuse();
+    if (guestSessionId && nativeImagePath(path)) {
+      const threadId = selectedThreadIdFromHeaders(ctx.headers);
+      const wireModel = 'gpt-image-2';
+      checkedModel = subscriptionImageModelId(providerId);
+      if (ctx.method !== 'POST' || authInjection !== 'oauth-bearer' || requestSessionId !== guestSessionId
+        || headerValue(ctx.headers, 'x-openai-subagent') || subagentRouteFromHeaders(ctx.headers)
+        || !binding || binding.providerId !== providerId || readPoolExecutionRoute(guestSessionId)
+        || (requestModel !== wireModel && requestModel !== checkedModel)) return refuse();
+      const credentialRevision = getProviderRouteCredentialRevision(providerId);
+      const accountSignal = getSessionSubscriptionAccountSignal(guestSessionId);
+      const routing = getSessionRoutingDescriptor(guestSessionId, 'codex');
+      const current = (): boolean => {
+        try {
+          const provider = getActiveCatalog().providers.find(candidate => candidate.id === providerId);
+          return sourceHostAlive() && binding.isCurrent() && threadToSession.get(threadId) === guestSessionId
+            && !readPoolExecutionRoute(guestSessionId) && !accountSignal?.aborted
+            && getSessionSubscriptionAccountSignal(guestSessionId) === accountSignal
+            && getSessionSubscriptionAccount(guestSessionId) === account
+            && (!account?.sharedProviderId || leaseIsCurrent())
+            && !isProviderRouteMutationInProgress(providerId)
+            && getProviderRouteCredentialRevision(providerId) === credentialRevision
+            && !!provider && canShareSubscriptionImage(provider, checkedModel)
+            && routing?.authStrategy === 'oauth-passthrough'
+            && subscriptionImageAvailable(provider, checkedModel, routing.upstream);
+        } catch { return false; }
+      };
+      if (!current()) return refuse();
+      const check = await checkGuestProviderModel(providerId, checkedModel, guestSessionId);
+      if (check !== 'allowed') return refuse(check);
+      if (!current()) return refuse();
+      const decision: RoutingDecision | null = account?.sharedProviderId
+        ? { upstreamOverride: CODEX_OAUTH_UPSTREAM }
+        : await resolveSessionRouteDecision(guestSessionId, 'codex', _readGatewayKey());
+      if (!decision || !current()) return refuse();
+      if (decision.localHandler) return decision;
+      if (decision.upstreamOverride !== routing?.upstream) return refuse();
+      return {
+        ...decision,
+        ...(requestModel === checkedModel ? { transformRequestBody: rewriteRequestBodyModel(wireModel) } : {}),
+        dispatchGenerationValid: () => current() && (decision.dispatchGenerationValid?.() ?? true),
+      };
+    }
     if (customPath.kind === 'route' && customPath.pathKind === 'images') {
       return customProviderRouteSnapshot(customPath.routeId, frozenRoutes)?.providerId === providerId
         ? undefined : refuse();
@@ -3900,7 +3960,7 @@ function resolveCodexCustomProviderRoutingDecision(
     const path = ctx.url.split('?', 1)[0];
     if (sessionId && !guestSessionId && !guestProviderRouteForSession(sessionId)
       && !subagentRoute && !headerValue(ctx.headers, 'x-openai-subagent') && ctx.method === 'POST'
-      && (path === '/images/generations' || path === '/images/edits')) {
+      && nativeImagePath(path)) {
       const refusal = () => codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
       if (wasHostedSessionModelAccessRevoked(sessionId)) return refusal();
       if (explicitProviderId && hasHostedSessionModelAccess(sessionId) && isOpenAiSubscriptionProviderId(explicitProviderId)) {
@@ -3921,14 +3981,7 @@ function resolveCodexCustomProviderRoutingDecision(
           try {
             getSessionSubscriptionAccount(sessionId);
             const provider = getActiveCatalog().providers.find(candidate => candidate.id === explicitProviderId);
-            return provider?.auth.method === 'oauth'
-              && (provider.id === 'openai'
-                ? provider.source === 'builtin'
-                : provider.source === 'user' && provider.auth.native === 'codex' && !provider.subscriptionPool)
-              && provider.routing.codex?.authStrategy === 'oauth-passthrough'
-              && provider.routing.codex.upstream === routing?.upstream && !provider.routing.codex.disabled
-              && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true
-              && !isProviderModelRouteDisabled(explicitProviderId, imageModel)
+            return subscriptionImageAvailable(provider, imageModel, routing?.upstream)
               && access.allowsModel(explicitProviderId, imageModel)
               && !providerSignal.aborted && !accountSignal?.aborted;
           } catch { return false; }
@@ -4333,7 +4386,7 @@ async function createCodexProxyHandle(
   const modelRoute = createModelRoutingTransform(frozenAuthInjection, frozenCustomProviderRoutes, () => alive,
     ctx => { crossProviderRequests.add(ctx.headers); }, guestSessionId);
   const guestAccount = guestProviderId ? getSessionSubscriptionAccount(guestSessionId) : undefined;
-  const guestGuard = guestProviderId ? createCodexGuestRoutingGuard(guestProviderId, frozenAuthInjection, guestSessionId, frozenCustomProviderRoutes, guestAccount) : undefined;
+  const guestGuard = guestProviderId ? createCodexGuestRoutingGuard(guestProviderId, frozenAuthInjection, guestSessionId, frozenCustomProviderRoutes, guestAccount, () => alive) : undefined;
   const route: RoutingTransform = guestGuard
     ? async (body, ctx) => {
       const guarded = await guestGuard(body, ctx);
@@ -4881,6 +4934,9 @@ async function createCodexProxyHandle(
     if (!guestSessionId || ctx.status < 200 || ctx.status >= 300) return null;
     let model = '';
     try { const body = JSON.parse(ctx.requestBody.toString('utf8')); if (typeof body.model === 'string') model = body.model; } catch { return null; }
+    if (guestProviderId && nativeImagePath(ctx.url.split('?', 1)[0] ?? '') && model === 'gpt-image-2') {
+      model = subscriptionImageModelId(guestProviderId);
+    }
     const record = captureGuestRequestUsage(guestSessionId, model);
     return record
       ? createUsagePricingObserver(
