@@ -777,7 +777,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const { deviceId: selfDeviceId, user } = auth;
   const accountGeneration = useRelayDataGeneration(auth.accountGeneration);
   const homeCacheUserId = user?.id ?? '';
-  const resourceCacheUserId = homeCacheUserId;
   const homeAuthOwner = useMemo(() => getMobileAuthOwner(), [accountGeneration]);
   const homeRelayRouteGeneration = useSyncExternalStore(
     subscribeSelfHostedRelayRoute,
@@ -2741,14 +2740,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     remoteHomeCollectionsRef.current = [];
     setRemoteHomeCollections([]);
     setResourceCacheAccount(null);
-    void readRemoteResourceSnapshot(resourceCacheUserId).then((snapshot) => {
+    void readRemoteResourceSnapshot(homeCacheUserId).then((snapshot) => {
       if (cancelled) return;
       remoteHomeCollectionsRef.current = snapshot.home;
       setRemoteHomeCollections(snapshot.home);
       setResourceCacheAccount(accountGeneration);
     });
     return () => { cancelled = true; };
-  }, [accountGeneration, resourceCacheUserId]);
+  }, [accountGeneration, homeCacheUserId]);
   const discoveryDevicesRef = useRef(deviceModels);
   discoveryDevicesRef.current = deviceModels;
   const discoveryDevicesKey = remoteResourceDiscoveryKey(deviceModels);
@@ -2794,7 +2793,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         }
         remoteHomeCollectionsRef.current = collections;
         setRemoteHomeCollections(collections);
-        void cacheRemoteResourceHome(resourceCacheUserId, collections);
+        void cacheRemoteResourceHome(homeCacheUserId, collections);
       };
       void discoverRemoteHomeCollections(
         (deviceId, channel, args) => invoke(deviceId, channel, args, {
@@ -2833,7 +2832,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     resourceCacheAccount,
     hasSyncedOnce,
     homeListCacheHydrated,
-    resourceCacheUserId,
+    homeCacheUserId,
     homeCollectionsRefreshNonce,
     discoveryDevicesKey,
     i18nInstance.language,
