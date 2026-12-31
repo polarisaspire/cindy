@@ -79,6 +79,7 @@ import { scanWorkspaceFileResources } from './shared/palette-scanner.js';
 import type { AutoReviewDelegate, AutoReviewDecision, AutoReviewRequest } from './shared/auto-review-decision.js';
 import type { ReviewableAction } from './shared/auto-review.js';
 import type { ClaudeSubagentModelAccessResult } from './claude-code/subagent-model-access.js';
+import type { AcpAttachedNativeSession, AcpNativeSessionList, AttachNativeSessionInput, ListNativeSessionsInput } from './acp/native-sessions.js';
 
 export type CodexLocalAuthPolicyResolution = 'isolated' | 'legacy-shared' | {
   policy: 'isolated' | 'legacy-shared';
@@ -143,7 +144,10 @@ export interface McpToolResultQuery {
 
 export type TakeMcpToolResult = (query: McpToolResultQuery) => McpToolResultReceipt | null;
 
+export type ReadMcpCatalogFootprint = (serverNames: readonly string[]) => { bytes: number; trimmed: boolean } | undefined;
+
 export interface PiExtraSpawnConfig {
+  readMcpCatalogFootprint?: ReadMcpCatalogFootprint;
   mcpBridge?: {
     token: string;
     servers: PiMcpServerRef[];
@@ -262,6 +266,13 @@ export class PiByomRouteAbsentError extends Error {
   constructor(readonly providerId: string, message: string) {
     super(message);
     this.name = 'PiByomRouteAbsentError';
+  }
+}
+
+export class PiByomModelAbsentError extends Error {
+  constructor(readonly providerId: string, readonly modelId: string, message: string) {
+    super(message);
+    this.name = 'PiByomModelAbsentError';
   }
 }
 
@@ -771,6 +782,7 @@ export interface AgentDeps {
   resolveModelContextLimit?: (
     providerId: string | null | undefined,
     modelId: string,
+    options?: { hostedGuest: true },
   ) => number | null;
 
   resolveModelMaxOutputTokens?: (
@@ -1664,6 +1676,8 @@ export interface AgentSessionHandle {
 
   abort(): Promise<void>;
 
+  wasStopRejected?(): boolean;
+
   requestGracefulStop?(opts?: { signal?: AbortSignal }): Promise<void>;
 
   getCurrentTurnId?(): string | null;
@@ -1897,6 +1911,8 @@ export abstract class BaseAgent {
     return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
+  listNativeSessions?(input: ListNativeSessionsInput): Promise<AcpNativeSessionList>;
+  attachNativeSession?(input: AttachNativeSessionInput): Promise<AcpAttachedNativeSession>;
 
   async listAgentSkills(opts: ListAgentSkillsOptions): Promise<ListAgentSkillsResult> {
     void opts;
